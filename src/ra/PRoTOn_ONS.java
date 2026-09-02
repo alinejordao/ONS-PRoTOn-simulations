@@ -4,6 +4,7 @@ import ons.*;
 import ons.util.WeightedGraph;
 import ons.util.YenKSP;
 
+import ra.monitoring.FailureCentralityCalculator;
 import ra.monitoring.ComponentState;
 import ra.monitoring.Probe;
 import ra.monitoring.Observation;
@@ -29,8 +30,8 @@ import java.util.Map;
  *  - Priorização por score benefício/custo;
  *  - Reprovisionamento de fluxos via acceptFlow;
  *  - Busca limitada por slots;
- *  - Incerteza simulada, aproximando o comportamento de tomografia;
- *  - Aprendizado parcial do grafo conhecido (knownGraph).
+ *  - Inferencia de falhas baseada em monitoramento e Failure Centrality;
+ *  - Aprendizado progressivo do grafo conhecido (knownGraph).
  */
 public class PRoTOn_ONS implements RA {
 
@@ -56,7 +57,24 @@ public class PRoTOn_ONS implements RA {
     // Observacoes produzidas pelos probes.
     private List<Observation> observations;
     
- 
+ /**
+ * Probabilidade a priori de falha de um enlace para o cenário experimental.
+ *
+ * Este valor representa conhecimento prévio do algoritmo e NÃO o estado
+ * físico real da rede. Portanto, não deve ser calculado a partir de
+ * DisasterArea ou postFailureGraph durante a execução.
+ *
+ * O valor será recebido do XML através de setParameters().
+ */
+private double scenarioPrior = 0.0;
+
+// Calculador da Failure Centrality usado durante o monitoramento.
+private FailureCentralityCalculator failureCentralityCalculator;
+
+// Valor de ajuste usado pelo termo T2 da Failure Centrality.
+// Mantido explícito para posterior parametrização/estudo experimental.
+private double failureCentralityK = 10.0;
+
    @Override
     public void simulationInterface(ControlPlaneForRA cp) {
     this.cp = cp;
@@ -65,8 +83,53 @@ public class PRoTOn_ONS implements RA {
     this.linkStates = new HashMap<>();
     this.probes = new ArrayList<>();
     this.observations = new ArrayList<>();
+    this.failureCentralityCalculator =
+        new FailureCentralityCalculator();
     }
     
+    @Override
+public void setParameters(Map<String, String> parameters) {
+
+    if (parameters == null) {
+        System.out.println(
+                "[FC-CONFIG] Nenhum parametro RA recebido. "
+                + "scenarioPrior=" + scenarioPrior
+        );
+        return;
+    }
+
+    String priorValue = parameters.get("prior");
+
+    if (priorValue != null && !priorValue.trim().isEmpty()) {
+
+        try {
+
+            double parsedPrior =
+                    Double.parseDouble(priorValue.trim());
+
+            if (parsedPrior < 0.0 || parsedPrior > 1.0) {
+                throw new IllegalArgumentException(
+                        "O parametro prior deve estar entre 0 e 1."
+                );
+            }
+
+            this.scenarioPrior = parsedPrior;
+
+        } catch (NumberFormatException e) {
+
+            throw new IllegalArgumentException(
+                    "Valor invalido para o parametro prior: "
+                    + priorValue,
+                    e
+            );
+        }
+    }
+
+    System.out.println(
+            "[FC-CONFIG] scenarioPrior="
+            + scenarioPrior
+    );
+}
     
  /* ============================================================
  * MONITORING - ESTADO E OBSERVACAO DA REDE
@@ -334,6 +397,226 @@ private void runWorkingProbeTest() {
 }
 
 
+/**
+ * Calcula a Failure Centrality a partir das observacoes reais
+ * produzidas pelos probes.
+ *
+ * Nesta etapa o calculo e apenas diagnostico:
+ *
+ * - NAO altera knownGraph;
+ * - NAO altera ComponentState;
+ * - NAO interfere na recuperacao.
+ *
+ * Apenas T1, Rv, T2 e FC sao calculados e exibidos no log.
+ */
+private void calculateFailureCentralityDiagnostics() {
+
+    if (observations == null || observations.isEmpty()) {
+        System.out.println(
+                "[FC] Nenhuma observacao disponivel para calculo."
+        );
+        return;
+    }
+
+    /*
+     * Consideramos somente enlaces presentes em failed paths,
+     * pois sao os componentes sobre os quais existe evidencia
+     * de falha produzida pelos probes.
+     */
+    java.util.Set<Integer> candidateLinks =
+            new java.util.HashSet<>();
+
+    for (Observation observation : observations) {
+
+        if (observation.getResult() != ProbeResult.FAILED) {
+            continue;
+        }
+
+        int[] failedPathLinks =
+                observation.getFailedPathLinks();
+
+        if (failedPathLinks == null) {
+            continue;
+        }
+
+        for (int linkId : failedPathLinks) {
+            candidateLinks.add(linkId);
+        }
+    }
+
+    System.out.println(
+            "[FC] Iniciando calculo diagnostico. "
+            + "Observacoes=" + observations.size()
+            + " | enlaces candidatos=" + candidateLinks.size()
+            + " | prior=" + scenarioPrior
+            + " | k=" + failureCentralityK
+    );
+
+    for (int linkId : candidateLinks) {
+
+        double t1 =
+                failureCentralityCalculator.calculateT1(
+                        linkId,
+                        linkStates,
+                        observations
+                );
+
+        double rv =
+                failureCentralityCalculator.calculateRv(
+                        linkId,
+                        linkStates,
+                        observations
+                );
+
+        double t2 =
+                failureCentralityCalculator.calculateT2(
+                        rv,
+                        scenarioPrior,
+                        failureCentralityK
+                );
+
+        double fc = Math.max(t1, t2);
+
+        System.out.println(
+                "[FC] link=" + linkId
+                + " state=" + linkStates.get(linkId)
+                + " T1=" + t1
+                + " Rv=" + rv
+                + " T2=" + t2
+                + " FC=" + fc
+        );
+    }
+}
+
+
+/**
+ * Aplica apenas inferencias deterministicas de falha.
+ *
+ * Nesta etapa:
+ * - altera ComponentState somente quando T1 == 1.0;
+ * - NAO altera knownGraph;
+ * - NAO usa FC probabilistica intermediaria para confirmar falha.
+ */
+private void applyDeterministicFailureInferences() {
+
+    if (observations == null || observations.isEmpty()) {
+        return;
+    }
+
+    java.util.Set<Integer> candidateLinks =
+            new java.util.HashSet<>();
+
+    for (Observation observation : observations) {
+
+        if (observation.getResult() != ProbeResult.FAILED) {
+            continue;
+        }
+
+        int[] failedPathLinks =
+                observation.getFailedPathLinks();
+
+        if (failedPathLinks == null) {
+            continue;
+        }
+
+        for (int linkId : failedPathLinks) {
+            candidateLinks.add(linkId);
+        }
+    }
+
+    for (int linkId : candidateLinks) {
+
+        if (linkStates.get(linkId) != ComponentState.UNKNOWN) {
+            continue;
+        }
+
+        double t1 =
+                failureCentralityCalculator.calculateT1(
+                        linkId,
+                        linkStates,
+                        observations
+                );
+
+        if (t1 == 1.0) {
+            linkStates.put(
+                    linkId,
+                    ComponentState.KNOWN_FAILED
+            );
+
+            System.out.println(
+                    "[FC-INFERENCE] link="
+                    + linkId
+                    + " -> KNOWN_FAILED"
+            );
+        }
+    }
+}
+
+
+/**
+ * Atualiza o knownGraph usando apenas conhecimento confirmado
+ * pelo mecanismo de monitoramento.
+ *
+ * Nesta etapa:
+ * - KNOWN_WORKING pode ser adicionado ao knownGraph;
+ * - KNOWN_FAILED nao e adicionado;
+ * - UNKNOWN nao altera o knownGraph;
+ * - NAO consulta postFailureGraph para decidir conhecimento.
+ */
+private boolean updateKnownGraphFromComponentStates() {
+
+    boolean learnedSomething = false;
+    int confirmedWorking = 0;
+    int addedToKnownGraph = 0;
+
+    PhysicalTopology pt = cp.getPT();
+    int nodes = pt.getNumNodes();
+
+    for (int i = 0; i < nodes; i++) {
+        for (int j = 0; j < nodes; j++) {
+
+            Link link = pt.getLink(i, j);
+
+            if (link == null) {
+                continue;
+            }
+
+            int linkId = link.getID();
+
+            if (linkStates.get(linkId) == ComponentState.KNOWN_WORKING) {
+
+                confirmedWorking++;
+
+                if (!knownGraph.isEdge(i, j)) {
+
+                    knownGraph.addEdge(
+                            i,
+                            j,
+                            link.getWeight()
+                    );
+
+                    addedToKnownGraph++;
+                    learnedSomething = true;
+
+                    System.out.println(
+                            "[FC-KNOWLEDGE] enlace confirmado operacional: "
+                            + i + " -> " + j
+                            + " | link=" + linkId
+                    );
+                }
+            }
+        }
+    }
+
+    System.out.println(
+            "[FC-KNOWLEDGE] KNOWN_WORKING="
+            + confirmedWorking
+            + " | adicionados ao knownGraph="
+            + addedToKnownGraph
+    );
+
+    return learnedSomething;
+}
     /* ============================================================
      * ETAPA 01 - ROTEAMENTO NORMAL DE FLUXOS
      * ============================================================ */
@@ -394,8 +677,11 @@ private void runWorkingProbeTest() {
     
     //// Executa o teste inicial do mecanismo de monitoramento.
     runInitialMonitoringTest(interrupted);
-    runWorkingProbeTest();
-
+    calculateFailureCentralityDiagnostics();
+    applyDeterministicFailureInferences();
+    updateKnownGraphFromComponentStates();
+    
+    
     // Separa fluxos críticos e não críticos.
     // Nesta versão inicial, todos os fluxos interrompidos são tratados como críticos.
     List<Flow> criticalFlows = selectCriticalFlows(interrupted);
@@ -479,101 +765,34 @@ private void runWorkingProbeTest() {
     }
     
     
-    /**
- * Constrói a visão inicial parcial da rede conhecida pelo algoritmo.
+   /**
+ * Constroi a visao inicial de conhecimento da rede.
  *
- * O grafo físico pós-falha representa o estado real da rede.
- * O knownGraph contém inicialmente apenas uma fração dos enlaces
- * operacionais, simulando conhecimento incompleto após a falha.
+ * A visao inicial nao recebe informacao do estado real pos-falha.
+ *
+ * Nesta etapa:
+ * - nenhum enlace e conhecido inicialmente;
+ * - enlaces somente entram no knownGraph quando forem
+ *   confirmados como KNOWN_WORKING pelo monitoramento;
+ * - nao consulta isIsInterupted();
+ * - nao utiliza probabilidade aleatoria de conhecimento inicial;
+ * - nao consulta postFailureGraph.
  */
 private WeightedGraph buildInitialKnownGraph(PhysicalTopology pt) {
 
-    System.out.println("[ETAPA 04] Construindo visao inicial parcial do knownGraph.");
+    System.out.println(
+            "[ETAPA 04] Construindo knownGraph inicial sem conhecimento previo dos enlaces."
+    );
 
     int nodes = pt.getNumNodes();
+
     WeightedGraph g = new WeightedGraph(nodes);
 
-    double initialKnowledgeProbability = 0.9;
-
-    int operationalLinks = 0;
-    int knownLinks = 0;
-
-    for (int i = 0; i < nodes; i++) {
-        for (int j = 0; j < nodes; j++) {
-
-            if (pt.hasLink(i, j)) {
-
-                EONLink link = (EONLink) pt.getLink(i, j);
-
-                if (!link.isIsInterupted()) {
-
-                    operationalLinks++;
-
-                    if (Math.random() < initialKnowledgeProbability) {
-                        g.addEdge(i, j, link.getWeight());
-                        knownLinks++;
-                    }
-                }
-            }
-        }
-    }
-
     System.out.println(
-            "[ETAPA 04] knownGraph parcial construido: "
-            + knownLinks
-            + "/"
-            + operationalLinks
-            + " enlaces operacionais conhecidos."
+            "[ETAPA 04] knownGraph inicial construido: 0 enlaces conhecidos."
     );
 
     return g;
-}
-
-/* ============================================================
- * ETAPA 09 - EXPANSÃO PROGRESSIVA DO GRAFO CONHECIDO
- * ============================================================ */
-
-/**
- * Expande gradualmente o conhecimento da rede.
- *
- * Procura enlaces que estão operacionais no grafo físico pós-falha,
- * mas ainda não fazem parte do knownGraph.
- */
-private boolean expandKnownGraph() {
-
-    System.out.println("[ETAPA 09] Expandindo progressivamente o knownGraph...");
-
-    double discoveryProbability = 0.10;
-    boolean learnedSomething = false;
-
-    int nodes = cp.getPT().getNumNodes();
-
-    for (int i = 0; i < nodes; i++) {
-        for (int j = 0; j < nodes; j++) {
-
-            // O enlace existe e está operacional no estado real pós-falha,
-            // mas ainda não é conhecido pelo algoritmo.
-            if (postFailureGraph.isEdge(i, j)
-                    && !knownGraph.isEdge(i, j)) {
-
-                if (Math.random() < discoveryProbability) {
-
-                    double weight = cp.getPT().getLink(i, j).getWeight();
-
-                    knownGraph.addEdge(i, j, weight);
-
-                    learnedSomething = true;
-
-                    System.out.println(
-                            "[ETAPA 09] Novo enlace descoberto: "
-                            + i + " -> " + j
-                    );
-                }
-            }
-        }
-    }
-
-    return learnedSomething;
 }
 
 
@@ -676,6 +895,144 @@ private boolean expandKnownGraph() {
                 + beta * normHops
                 + gamma * normSlots;
     }
+    
+/**
+ * Seleciona deterministicamente o proximo probe de monitoramento.
+ *
+ * A selecao utiliza somente:
+ * - fullGraph, que representa a topologia conhecida estruturalmente;
+ * - fluxos ainda pendentes;
+ * - estado de conhecimento dos enlaces;
+ * - probes ja executados.
+ *
+ * O estado fisico pos-falha NAO e consultado durante a selecao.
+ *
+ * Nesta heuristica, entre os caminhos candidatos nao redundantes,
+ * e escolhido aquele que contem a maior quantidade de enlaces UNKNOWN.
+ */
+private Probe selectNextProbe(List<Flow> pending, int iteration) {
+
+    if (pending == null || pending.isEmpty()) {
+        return null;
+    }
+
+    Probe bestProbe = null;
+    int bestUnknownCount = 0;
+
+    for (Flow f : pending) {
+
+        ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
+                fullGraph,
+                f.getSource(),
+                f.getDestination(),
+                1
+        );
+
+        if (paths == null
+                || paths.length == 0
+                || paths[0] == null
+                || paths[0].isEmpty()) {
+            continue;
+        }
+
+        int[] nodes = convertIntegers(paths[0]);
+
+        if (nodes.length < 2) {
+            continue;
+        }
+
+        int[] links = new int[nodes.length - 1];
+
+        boolean validPath = true;
+        int unknownCount = 0;
+
+        for (int i = 0; i < nodes.length - 1; i++) {
+
+            Link link = cp.getPT().getLink(
+                    nodes[i],
+                    nodes[i + 1]
+            );
+
+            if (link == null) {
+                validPath = false;
+                break;
+            }
+
+            links[i] = link.getID();
+
+            if (linkStates.get(link.getID()) == ComponentState.UNKNOWN) {
+                unknownCount++;
+            }
+        }
+
+        if (!validPath) {
+            continue;
+        }
+
+        if (unknownCount == 0) {
+            continue;
+        }
+
+        if (isRedundantProbe(links)) {
+            continue;
+        }
+
+        if (unknownCount > bestUnknownCount) {
+
+            bestUnknownCount = unknownCount;
+
+            bestProbe = new Probe(
+                    f.getSource(),
+                    f.getDestination(),
+                    nodes,
+                    links,
+                    iteration
+            );
+        }
+    }
+
+    return bestProbe;
+}
+
+/**
+ * Verifica se um caminho de probe ja foi executado anteriormente.
+ *
+ * Nesta primeira politica de redundancia, dois probes sao considerados
+ * redundantes quando percorrem exatamente a mesma sequencia de enlaces.
+ */
+private boolean isRedundantProbe(int[] candidateLinks) {
+
+    if (candidateLinks == null || candidateLinks.length == 0) {
+        return false;
+    }
+
+    for (Probe previousProbe : probes) {
+
+        int[] previousLinks = previousProbe.getPathLinks();
+
+        if (previousLinks == null
+                || previousLinks.length != candidateLinks.length) {
+            continue;
+        }
+
+        boolean samePath = true;
+
+        for (int i = 0; i < candidateLinks.length; i++) {
+
+            if (previousLinks[i] != candidateLinks[i]) {
+                samePath = false;
+                break;
+            }
+        }
+
+        if (samePath) {
+            return true;
+        }
+    }
+
+    return false;
+}
+    
 
     /**
      * Restaura fluxos críticos de forma progressiva.
@@ -686,93 +1043,174 @@ private boolean expandKnownGraph() {
      *  3. fluxos restaurados são removidos da lista de pendentes;
      *  4. se nenhuma restauração ocorrer em uma iteração, o processo encerra.
      */
-    private void restoreCriticalFlows(WeightedGraph postGraph, List<Flow> criticalFlows) {
-        int K = 10;
+private void restoreCriticalFlows(WeightedGraph postGraph, List<Flow> criticalFlows) {
+    int K = 10;
 
-        // Ordenação inicial simples por maior banda.
-        Collections.sort(criticalFlows, (f1, f2) ->
-                Integer.compare(f2.getBwReq(), f1.getBwReq())
+    // Ordenação inicial simples por maior banda.
+    Collections.sort(criticalFlows, (f1, f2) ->
+            Integer.compare(f2.getBwReq(), f1.getBwReq())
+    );
+
+    List<Flow> pending = new ArrayList<>(criticalFlows);
+
+    int iteration = 0;
+    int maxIterations = 10;
+
+    while (!pending.isEmpty() && iteration < maxIterations) {
+        iteration++;
+
+        System.out.println(
+                "[ETAPA 06] Iteracao progressiva=" + iteration
+                + " | Pendentes=" + pending.size()
         );
 
-        List<Flow> pending = new ArrayList<>(criticalFlows);
+        /*
+         * Seleciona o próximo probe utilizando somente o conhecimento
+         * disponível ao algoritmo.
+         *
+         * Neste ponto, a seleção NÃO consulta o estado físico pós-falha.
+         */
+        Probe selectedProbe = selectNextProbe(pending, iteration);
 
-        int iteration = 0;
-        int maxIterations = 10;
+        if (selectedProbe != null) {
 
-        while (!pending.isEmpty() && iteration < maxIterations) {
-            iteration++;
+            System.out.println(
+                    "[PROBE-SELECTION] iteration=" + iteration
+                    + " | src=" + selectedProbe.getSourceMonitor()
+                    + " | dst=" + selectedProbe.getDestinationMonitor()
+                    + " | links=" + selectedProbe.getPathLinks().length
+            );
 
-            System.out.println("[ETAPA 06] Iteracao progressiva=" + iteration
-                    + " | Pendentes=" + pending.size());
+            /*
+             * O probe já foi selecionado.
+             * Agora sua execução consulta o estado físico real apenas
+             * para produzir o resultado observado: WORKING ou FAILED.
+             */
+            probes.add(selectedProbe);
 
-            boolean recoveredInThisIteration = false;
+            ProbeResult selectedResult = executeProbe(selectedProbe);
 
-            // Ordenação dinâmica por score PRoTOn-like.
-            pending.sort((f1, f2) -> {
-                double score1 = computeScore(f1, knownGraph);
-                double score2 = computeScore(f2, knownGraph);
-                return Double.compare(score2, score1);
-            });
+            /*
+             * Converte o resultado do probe em conhecimento observável
+             * pelo algoritmo.
+             */
+            Observation selectedObservation =
+                    createObservation(selectedProbe);
 
-            Iterator<Flow> it = pending.iterator();
+            observations.add(selectedObservation);
 
-            while (it.hasNext()) {
-                Flow f = it.next();
+            System.out.println(
+                    "[PROBE-EXECUTION] iteration=" + iteration
+                    + " | src=" + selectedProbe.getSourceMonitor()
+                    + " | dst=" + selectedProbe.getDestinationMonitor()
+                    + " | result=" + selectedResult
+                    + " | workingLinks="
+                    + selectedObservation.getWorkingLinksConfirmed().length
+                    + " | failedPathLinks="
+                    + selectedObservation.getFailedPathLinks().length
+            );
+            calculateFailureCentralityDiagnostics();
+            applyDeterministicFailureInferences(); 
+            updateKnownGraphFromComponentStates();
+            
 
-                System.out.println("[ETAPA 06] Tentando restaurar fluxo ID=" + f.getID()
-                        + " src=" + f.getSource()
-                        + " dst=" + f.getDestination()
-                        + " bw=" + f.getBwReq());
+        } else {
 
-                debugNodeDegree(knownGraph, f.getSource(), f.getDestination());
+            System.out.println(
+                    "[PROBE-SELECTION] iteration=" + iteration
+                    + " | nenhum probe informativo encontrado"
+            );
+        }
 
-                ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-                        knownGraph,
-                        f.getSource(),
-                        f.getDestination(),
-                        K
+        boolean recoveredInThisIteration = false;
+
+        // Ordenação dinâmica por score PRoTOn-like.
+        pending.sort((f1, f2) -> {
+            double score1 = computeScore(f1, knownGraph);
+            double score2 = computeScore(f2, knownGraph);
+            return Double.compare(score2, score1);
+        });
+
+        Iterator<Flow> it = pending.iterator();
+
+        while (it.hasNext()) {
+            Flow f = it.next();
+
+            System.out.println(
+                    "[ETAPA 06] Tentando restaurar fluxo ID=" + f.getID()
+                    + " src=" + f.getSource()
+                    + " dst=" + f.getDestination()
+                    + " bw=" + f.getBwReq()
+            );
+
+            debugNodeDegree(
+                    knownGraph,
+                    f.getSource(),
+                    f.getDestination()
+            );
+
+            ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
+                    knownGraph,
+                    f.getSource(),
+                    f.getDestination(),
+                    K
+            );
+
+            boolean recovered = tryRecovery(f, paths);
+
+            if (recovered) {
+
+                System.out.println(
+                        "[ETAPA 06] Fluxo restaurado ID=" + f.getID()
                 );
 
-                boolean recovered = tryRecovery(f, paths);
+                it.remove();
+                recoveredInThisIteration = true;
 
-                if (recovered) {
-                    System.out.println("[ETAPA 06] Fluxo restaurado ID=" + f.getID());
-                    it.remove();
-                    recoveredInThisIteration = true;
-                } else {
-                    System.out.println("[ETAPA 06] Fluxo nao restaurado nesta iteracao ID=" + f.getID());
-                }
+            } else {
+
+                System.out.println(
+                        "[ETAPA 06] Fluxo nao restaurado nesta iteracao ID="
+                        + f.getID()
+                );
             }
+        }
 
-          if (!recoveredInThisIteration) {
+    if (!recoveredInThisIteration) {
 
-    boolean learnedSomething = expandKnownGraph();
+  
+    if (selectedProbe != null) {
 
-    if (learnedSomething) {
         System.out.println(
-                "[ETAPA 06] Nenhuma restauracao, mas novos enlaces foram descobertos. "
-                + "Iniciando nova iteracao."
+                "[ETAPA 06] Nenhuma restauracao, mas um novo probe foi executado. "
+                + "Iniciando nova iteracao de monitoramento."
         );
+
         continue;
     }
 
     System.out.println(
-            "[ETAPA 06] Nenhum fluxo restaurado e nenhum novo enlace descoberto. "
+            "[ETAPA 06] Nenhum fluxo restaurado, nenhum novo enlace conhecido "
+            + "e nenhum probe informativo disponivel. "
             + "Encerrando recuperacao progressiva."
     );
 
     break;
 }
-        }
-
-        // Fluxos que permanecerem pendentes são descartados.
-        for (Flow f : pending) {
-            System.out.println("[ETAPA 06] Fluxo nao recuperado apos iteracoes -> dropFlow ID=" + f.getID());
-            cp.dropFlow(f);
-            f.updateTransmittedBw();
-        }
     }
 
+    // Fluxos que permanecerem pendentes são descartados.
+    for (Flow f : pending) {
+
+        System.out.println(
+                "[ETAPA 06] Fluxo nao recuperado apos iteracoes -> dropFlow ID="
+                + f.getID()
+        );
+
+        cp.dropFlow(f);
+        f.updateTransmittedBw();
+    }
+}
     private void restoreNonCriticalFlows(WeightedGraph postGraph, List<Flow> nonCriticalFlows) {
         // Futuro: aplicar lógica semelhante aos críticos, mas com menor prioridade.
     }
@@ -874,8 +1312,8 @@ private boolean expandKnownGraph() {
      *  - Usa acceptFlow em vez de rerouteFlow, pois o fluxo interrompido pode
      *    não estar mais em estado interno adequado para reroute no ONS.
      *  - Aplica limite de tentativas por caminho.
-     *  - Aplica incerteza simulada para aproximar a ideia de tomografia.
-     *  - Ao restaurar, atualiza parcialmente o knownGraph.
+     *  - Utiliza apenas caminhos disponiveis na visao conhecida da rede.
+     *  - Preserva as restricoes EON de modulacao, slots e lightpaths.
      */
     private boolean tryRecovery(Flow f, ArrayList<Integer>[] paths) {
         System.out.println("[ETAPA 08] Iniciando tentativa de recuperacao do fluxo ID=" + f.getID());
@@ -962,16 +1400,6 @@ private boolean expandKnownGraph() {
                     .getSlotsAvailableToArray(requiredSlots);
 
             System.out.println("[ETAPA 08] Quantidade de slots candidatos no primeiro link: " + firstSlot.length);
-            
-            // Incerteza simulada no nível do caminho, não no nível do slot.
-            // Representa incerteza sobre o estado dos enlaces da rota.
-            double pathUncertaintyProbability = 0.2;
-
-            if (Math.random() < pathUncertaintyProbability) {
-               System.out.println("[ETAPA 08] Incerteza simulada: caminho descartado para fluxo ID="
-                 + f.getID());
-            continue;
-            }
 
             // Limita a busca por slots para evitar varredura exaustiva do espectro.
             int maxAttempts = 20;
