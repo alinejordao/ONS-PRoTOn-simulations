@@ -802,35 +802,44 @@ public void simulationInterface(ControlPlaneForRA cp) {
     public void delayedFlowDeparture(Flow f) {
         // Nenhuma ação específica nesta versão.
     }
-
     @Override
-    public void delayedFlowArrival(Flow f) {
-        System.out.println("[ETAPA 03] Tratando fluxo atrasado ID=" + f.getID());
+public void delayedFlowArrival(Flow f) {
+    System.out.println("[ETAPA 03] Tratando fluxo atrasado ID=" + f.getID());
 
-        /*
-         * ATENÇÃO METODOLÓGICA:
-         * este tratamento legado ainda usa o grafo pós-falha diretamente.
-         * Ele permanece inalterado nesta consolidação para não modificar
-         * silenciosamente a semântica de delayed flows e deverá ser revisto
-         * na integração final da Fase 10.
-         */
-        int K = 1;
-        WeightedGraph postGraph = buildPostFailureGraph(cp.getPT());
+    /*
+     * Fluxos atrasados nao recebem conhecimento perfeito do estado fisico
+     * pos-falha.
+     *
+     * O roteamento utiliza apenas a topologia nominal (fullGraph),
+     * preservando a separacao entre:
+     *
+     * - conhecimento do algoritmo;
+     * - estado fisico real da rede.
+     *
+     * Caso a rota escolhida atravesse um enlace fisicamente interrompido,
+     * o ControlPlane rejeitara a alocacao durante a tentativa de acceptFlow().
+     *
+     * Nesta versao, o PRoTOn_ONS nao chama cp.delayFlow() diretamente;
+     * portanto este callback permanece como tratamento compatível com
+     * a interface RA, sem interferir no ciclo principal de recuperacao.
+     */
+    int K = 1;
 
-        ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-            postGraph,
-            f.getSource(),
-            f.getDestination(),
-            K
-        );
+    ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
+        fullGraph,
+        f.getSource(),
+        f.getDestination(),
+        K
+    );
 
-        boolean restored = tryRerouteAndRestore(f, paths);
+    boolean restored = tryRerouteAndRestore(f, paths);
 
-        if (!restored) {
-            cp.dropFlow(f);
-            f.updateTransmittedBw();
-        }
+    if (!restored) {
+        cp.dropFlow(f);
+        f.updateTransmittedBw();
     }
+}
+    
 
     /* ============================================================
      * ETAPA 04 - CONSTRUÇÃO DO GRAFO PÓS-FALHA
