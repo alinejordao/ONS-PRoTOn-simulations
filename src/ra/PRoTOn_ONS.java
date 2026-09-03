@@ -1158,9 +1158,14 @@ public void delayedFlowArrival(Flow f) {
         int monitorPairs = 0;
 
         for (int i = 0; i < orderedActiveMonitors.size(); i++) {
-            for (int j = i + 1; j < orderedActiveMonitors.size(); j++) {
-                monitorPairs++;
-            }
+         for (int j = 0; j < orderedActiveMonitors.size(); j++) {
+
+              if (i == j) {
+                 continue;
+         }
+
+               monitorPairs++;
+           }
         }
 
         System.out.println(
@@ -1180,10 +1185,14 @@ public void delayedFlowArrival(Flow f) {
 
         for (int i = 0; i < orderedActiveMonitors.size(); i++) {
 
-            for (int j = i + 1; j < orderedActiveMonitors.size(); j++) {
+           for (int j = 0; j < orderedActiveMonitors.size(); j++) {
 
-                int srcMonitor = orderedActiveMonitors.get(i);
-                int dstMonitor = orderedActiveMonitors.get(j);
+               if (i == j) {
+                continue;
+        }
+
+           int srcMonitor = orderedActiveMonitors.get(i);
+           int dstMonitor = orderedActiveMonitors.get(j);
 
                 ArrayList<Integer>[] monitorPaths =
                 YenKSP.kShortestPaths(

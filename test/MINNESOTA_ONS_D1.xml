@@ -1,5 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <eonsim version="1.0">
+    <!-- D1: 19 / 921 -->
     <ra module="PRoTOn_ONS" additionalMonitorBudget="10" prior="0.02062975027144408" />
     <trace file="trace_minnesota.tr" />
     <traffic calls="5000" load="50" cos="1" statisticStart="0">
