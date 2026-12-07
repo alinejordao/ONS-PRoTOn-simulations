@@ -19,116 +19,142 @@ import ra.monitoring.Probe;
 import ra.monitoring.ProbeResult;
 
 /**
- * Algoritmo de roteamento e recuperação inspirado no PRoTOn e adaptado ao ONS/EON.
+ * Algoritmo de roteamento e recuperação inspirado no PRoTOn e adaptado ao
+ * ONS/EON.
  *
  * A adaptação preserva a semântica óptica do ONS (KSP, modulação, espectro,
  * slots e lightpaths) e utiliza as ideias do PRoTOn para monitoramento
  * progressivo, observações end-to-end, Failure Centrality e Monitor Placement.
  *
  * Separação metodológica fundamental:
- * 
- *   {@code fullGraph}: topologia nominal/estrutural, sem estado pós-falha;
- *   {@code knownGraph}: conhecimento parcial adquirido pelo algoritmo;
- *   {@code postFailureGraph}: estado físico real do simulador após o desastre.
- * 
+ *
+ * {@code fullGraph}: topologia nominal/estrutural, sem estado pós-falha;
+ * {@code knownGraph}: conhecimento parcial adquirido pelo algoritmo;
+ * {@code postFailureGraph}: estado físico real do simulador após o desastre.
+ *
  *
  * O {@code postFailureGraph} não pode ser usado para selecionar probes,
  * monitores ou rotas de recuperação. Seu uso é restrito à execução física
  * simulada de probes e a diagnósticos de validação que não alteram decisões.
  */
-
 public class PRoTOn_ONS implements RA {
 
     private ControlPlaneForRA cp;
 
-    /** Topologia nominal/estrutural da rede. */
+    /**
+     * Topologia nominal/estrutural da rede.
+     */
     private WeightedGraph fullGraph;
 
-    /** Visão parcial e evolutiva da rede conhecida pelo algoritmo. */
+    /**
+     * Visão parcial e evolutiva da rede conhecida pelo algoritmo.
+     */
     private WeightedGraph knownGraph;
 
     /**
      * Estado físico real da rede após o desastre.
      *
      * Não representa conhecimento do algoritmo. É consultado somente para
-     * produzir o resultado físico de probes e em diagnósticos offline/experimentais.
+     * produzir o resultado físico de probes e em diagnósticos
+     * offline/experimentais.
      */
     private WeightedGraph postFailureGraph;
 
-    /** Estado de conhecimento de cada enlace: UNKNOWN, KNOWN_WORKING ou KNOWN_FAILED. */
+    /**
+     * Estado de conhecimento de cada enlace: UNKNOWN, KNOWN_WORKING ou
+     * KNOWN_FAILED.
+     */
     private Map<Integer, ComponentState> linkStates;
 
-    /** Histórico de probes executados durante a recuperação. */
+    /**
+     * Histórico de probes executados durante a recuperação.
+     */
     private List<Probe> probes;
 
-    /** Observações produzidas pelos probes. */
+    /**
+     * Observações produzidas pelos probes.
+     */
     private List<Observation> observations;
 
-    /** Endpoints distintos das demandas lógicas afetadas. */
+    /**
+     * Endpoints distintos das demandas lógicas afetadas.
+     */
     private Set<Integer> initialMonitors;
 
-    /** Monitores adicionais escolhidos pelo Monitor Placement. */
+    /**
+     * Monitores adicionais escolhidos pelo Monitor Placement.
+     */
     private Set<Integer> additionalMonitors;
 
-    /** União de monitores iniciais e adicionais atualmente ativos. */
+    /**
+     * União de monitores iniciais e adicionais atualmente ativos.
+     */
     private Set<Integer> activeMonitors;
 
-    /** Orçamento experimental Δ de monitores adicionais. */
+    /**
+     * Orçamento experimental Δ de monitores adicionais.
+     */
     private int additionalMonitorBudget = 0;
 
-    /** Parcela de Δ ainda disponível para novas ativações. */
+    /**
+     * Parcela de Δ ainda disponível para novas ativações.
+     */
     private int monitorBudgetResidual;
 
     /**
      * Probabilidade a priori de falha de um enlace para o cenário experimental.
      *
-     * Representa conhecimento prévio configurado antes da execução e nunca
-     * deve ser calculado a partir de {@code DisasterArea} ou
+     * Representa conhecimento prévio configurado antes da execução e nunca deve
+     * ser calculado a partir de {@code DisasterArea} ou
      * {@code postFailureGraph} durante a simulação.
      *
      * O valor é recebido do XML por {@link #setParameters(Map)}.
      */
     private double scenarioPrior = 0.0;
 
-    /** Calculador da Failure Centrality. */
+    /**
+     * Calculador da Failure Centrality.
+     */
     private FailureCentralityCalculator failureCentralityCalculator;
 
-    /** Parâmetro k do termo T2 da Failure Centrality. */
+    /**
+     * Parâmetro k do termo T2 da Failure Centrality.
+     */
     private double failureCentralityK = 10.0;
-    
+
     @Override
-public void simulationInterface(ControlPlaneForRA cp) {
+    public void simulationInterface(ControlPlaneForRA cp) {
 
-    this.cp = cp;
-    this.fullGraph = cp.getPT().getWeightedGraph();
+        this.cp = cp;
+        this.fullGraph = cp.getPT().getWeightedGraph();
 
-    this.linkStates = new HashMap<>();
-    this.probes = new ArrayList<>();
-    this.observations = new ArrayList<>();
+        this.linkStates = new HashMap<>();
+        this.probes = new ArrayList<>();
+        this.observations = new ArrayList<>();
 
-    this.initialMonitors = new HashSet<>();
-    this.additionalMonitors = new HashSet<>();
-    this.activeMonitors = new HashSet<>();
+        this.initialMonitors = new HashSet<>();
+        this.additionalMonitors = new HashSet<>();
+        this.activeMonitors = new HashSet<>();
 
-    /*
+        /*
      * setParameters() e chamado antes de simulationInterface().
      * Portanto, additionalMonitorBudget ja contem o valor
      * configurado no XML e nao deve ser sobrescrito aqui.
-     */
-    this.monitorBudgetResidual = this.additionalMonitorBudget;
+         */
+        this.monitorBudgetResidual = this.additionalMonitorBudget;
 
-    this.failureCentralityCalculator =
-            new FailureCentralityCalculator();
-}
+        this.failureCentralityCalculator
+                = new FailureCentralityCalculator();
+    }
 
     @Override
     public void setParameters(Map<String, String> parameters) {
 
         if (parameters == null) {
             System.out.println(
-                "[FC-CONFIG] Nenhum parametro RA recebido. "
-                + "scenarioPrior=" + scenarioPrior
-                + " | additionalMonitorBudget=" + additionalMonitorBudget
+                    "[FC-CONFIG] Nenhum parametro RA recebido. "
+                    + "scenarioPrior=" + scenarioPrior
+                    + " | additionalMonitorBudget=" + additionalMonitorBudget
             );
             return;
         }
@@ -139,12 +165,12 @@ public void simulationInterface(ControlPlaneForRA cp) {
 
             try {
 
-                double parsedPrior =
-                Double.parseDouble(priorValue.trim());
+                double parsedPrior
+                        = Double.parseDouble(priorValue.trim());
 
                 if (parsedPrior < 0.0 || parsedPrior > 1.0) {
                     throw new IllegalArgumentException(
-                        "O parametro prior deve estar entre 0 e 1."
+                            "O parametro prior deve estar entre 0 e 1."
                     );
                 }
 
@@ -153,50 +179,50 @@ public void simulationInterface(ControlPlaneForRA cp) {
             } catch (NumberFormatException e) {
 
                 throw new IllegalArgumentException(
-                    "Valor invalido para o parametro prior: "
-                    + priorValue,
-                    e
+                        "Valor invalido para o parametro prior: "
+                        + priorValue,
+                        e
                 );
             }
         }
 
-        String monitorBudgetValue =
-        parameters.get("additionalMonitorBudget");
+        String monitorBudgetValue
+                = parameters.get("additionalMonitorBudget");
 
         if (monitorBudgetValue != null
-            && !monitorBudgetValue.trim().isEmpty()) {
+                && !monitorBudgetValue.trim().isEmpty()) {
 
             try {
 
-                int parsedMonitorBudget =
-                Integer.parseInt(monitorBudgetValue.trim());
+                int parsedMonitorBudget
+                        = Integer.parseInt(monitorBudgetValue.trim());
 
                 if (parsedMonitorBudget < 0) {
                     throw new IllegalArgumentException(
-                        "O parametro additionalMonitorBudget "
-                        + "deve ser maior ou igual a 0."
+                            "O parametro additionalMonitorBudget "
+                            + "deve ser maior ou igual a 0."
                     );
                 }
 
-                this.additionalMonitorBudget =
-                parsedMonitorBudget;
+                this.additionalMonitorBudget
+                        = parsedMonitorBudget;
 
             } catch (NumberFormatException e) {
 
                 throw new IllegalArgumentException(
-                    "Valor invalido para o parametro "
-                    + "additionalMonitorBudget: "
-                    + monitorBudgetValue,
-                    e
+                        "Valor invalido para o parametro "
+                        + "additionalMonitorBudget: "
+                        + monitorBudgetValue,
+                        e
                 );
             }
         }
 
         System.out.println(
-            "[FC-CONFIG] scenarioPrior="
-            + scenarioPrior
-            + " | additionalMonitorBudget="
-            + additionalMonitorBudget
+                "[FC-CONFIG] scenarioPrior="
+                + scenarioPrior
+                + " | additionalMonitorBudget="
+                + additionalMonitorBudget
         );
     }
 
@@ -220,13 +246,12 @@ public void simulationInterface(ControlPlaneForRA cp) {
     /* ============================================================
      * MONITORING - ESTADO E OBSERVACAO DA REDE
      * ============================================================ */
-
     /**
      * Inicializa o estado de conhecimento dos enlaces da topologia.
      *
-     * Neste momento, todos os enlaces começam como UNKNOWN.
-     * O estado representa o conhecimento do algoritmo sobre o componente,
-     * e não o estado físico real da rede.
+     * Neste momento, todos os enlaces começam como UNKNOWN. O estado representa
+     * o conhecimento do algoritmo sobre o componente, e não o estado físico
+     * real da rede.
      */
     private void initializeComponentStates() {
 
@@ -250,17 +275,18 @@ public void simulationInterface(ControlPlaneForRA cp) {
         }
 
         System.out.println(
-            "[MONITORING] Component states initialized: "
-            + totalLinks
-            + " links marked as UNKNOWN."
+                "[MONITORING] Component states initialized: "
+                + totalLinks
+                + " links marked as UNKNOWN."
         );
     }
+
     /**
      * Executa um probe sobre o estado fisico real da rede.
      *
-     * O algoritmo conhece apenas o resultado final WORKING/FAILED.
-     * A verificacao enlace a enlace contra o postFailureGraph representa
-     * apenas o "oraculo" interno da simulacao.
+     * O algoritmo conhece apenas o resultado final WORKING/FAILED. A
+     * verificacao enlace a enlace contra o postFailureGraph representa apenas o
+     * "oraculo" interno da simulacao.
      */
     private ProbeResult executeProbe(Probe probe) {
 
@@ -289,13 +315,11 @@ public void simulationInterface(ControlPlaneForRA cp) {
     /**
      * Converte o resultado de um probe em uma observacao.
      *
-     * WORKING:
-     * todos os enlaces do caminho sao confirmados como operacionais.
+     * WORKING: todos os enlaces do caminho sao confirmados como operacionais.
      *
-     * FAILED:
-     * os enlaces ainda desconhecidos do caminho sao registrados como
-     * pertencentes a um failed probe path, sem marca-los individualmente
-     * como KNOWN_FAILED.
+     * FAILED: os enlaces ainda desconhecidos do caminho sao registrados como
+     * pertencentes a um failed probe path, sem marca-los individualmente como
+     * KNOWN_FAILED.
      */
     private Observation createObservation(Probe probe) {
 
@@ -311,11 +335,11 @@ public void simulationInterface(ControlPlaneForRA cp) {
             }
 
             return new Observation(
-                probe,
-                result,
-                confirmed,
-                new int[0],
-                probe.getIteration()
+                    probe,
+                    result,
+                    confirmed,
+                    new int[0],
+                    probe.getIteration()
             );
         }
 
@@ -337,20 +361,22 @@ public void simulationInterface(ControlPlaneForRA cp) {
         }
 
         return new Observation(
-            probe,
-            result,
-            new int[0],
-            failedPathLinks,
-            probe.getIteration()
+                probe,
+                result,
+                new int[0],
+                failedPathLinks,
+                probe.getIteration()
         );
     }
 
     /**
-     * Executa o probe inicial de bootstrap usando o primeiro fluxo interrompido.
+     * Executa o probe inicial de bootstrap usando o primeiro fluxo
+     * interrompido.
      *
-     * <p>Os endpoints desse fluxo pertencem ao conjunto de monitores iniciais.
-     * A seleção do caminho usa somente {@code fullGraph}; o estado físico real
-     * é consultado apenas por {@link #executeProbe(Probe)} para produzir
+     * <p>
+     * Os endpoints desse fluxo pertencem ao conjunto de monitores iniciais. A
+     * seleção do caminho usa somente {@code fullGraph}; o estado físico real é
+     * consultado apenas por {@link #executeProbe(Probe)} para produzir
      * WORKING/FAILED. Este comportamento é mantido por compatibilidade com a
      * versão já validada experimentalmente e deve ser reavaliado apenas em uma
      * etapa metodológica específica, não durante limpeza de código.
@@ -365,16 +391,16 @@ public void simulationInterface(ControlPlaneForRA cp) {
         Flow f = interrupted.get(0);
 
         ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-            fullGraph,
-            f.getSource(),
-            f.getDestination(),
-            1
+                fullGraph,
+                f.getSource(),
+                f.getDestination(),
+                1
         );
 
         if (paths == null
-            || paths.length == 0
-            || paths[0] == null
-            || paths[0].isEmpty()) {
+                || paths.length == 0
+                || paths[0] == null
+                || paths[0].isEmpty()) {
 
             System.out.println("[MONITORING] Nenhum caminho encontrado para probe de teste.");
             return;
@@ -385,16 +411,16 @@ public void simulationInterface(ControlPlaneForRA cp) {
 
         for (int i = 0; i < nodes.length - 1; i++) {
             links[i] = cp.getPT()
-            .getLink(nodes[i], nodes[i + 1])
-            .getID();
+                    .getLink(nodes[i], nodes[i + 1])
+                    .getID();
         }
 
         Probe probe = new Probe(
-            f.getSource(),
-            f.getDestination(),
-            nodes,
-            links,
-            0
+                f.getSource(),
+                f.getDestination(),
+                nodes,
+                links,
+                0
         );
 
         probes.add(probe);
@@ -405,40 +431,40 @@ public void simulationInterface(ControlPlaneForRA cp) {
         observations.add(observation);
 
         System.out.println(
-            "[MONITORING] Probe "
-            + probe.getSourceMonitor()
-            + " -> "
-            + probe.getDestinationMonitor()
-            + " result="
-            + result
-            + " links="
-            + links.length
+                "[MONITORING] Probe "
+                + probe.getSourceMonitor()
+                + " -> "
+                + probe.getDestinationMonitor()
+                + " result="
+                + result
+                + " links="
+                + links.length
         );
 
         System.out.println(
-            "[MONITORING] Confirmed working links="
-            + observation.getWorkingLinksConfirmed().length
-            + " | Failed path links="
-            + observation.getFailedPathLinks().length
+                "[MONITORING] Confirmed working links="
+                + observation.getWorkingLinksConfirmed().length
+                + " | Failed path links="
+                + observation.getFailedPathLinks().length
         );
     }
+
     /**
-     * Calcula a Failure Centrality a partir das observacoes reais
-     * produzidas pelos probes.
+     * Calcula a Failure Centrality a partir das observacoes reais produzidas
+     * pelos probes.
      *
      * Nesta etapa o calculo e apenas diagnostico:
      *
-     * - NAO altera knownGraph;
-     * - NAO altera ComponentState;
-     * - NAO interfere na recuperacao.
+     * - NAO altera knownGraph; - NAO altera ComponentState; - NAO interfere na
+     * recuperacao.
      *
-     * Apenas T1, Rv, T2 e FC sao calculados e exibidos no log.
+     * T1, Rv, T2 e FC sao calculados e resumidos no log.
      */
     private void calculateFailureCentralityDiagnostics() {
 
         if (observations == null || observations.isEmpty()) {
             System.out.println(
-                "[FC] Nenhuma observacao disponivel para calculo."
+                    "[FC] Nenhuma observacao disponivel para calculo."
             );
             return;
         }
@@ -448,8 +474,8 @@ public void simulationInterface(ControlPlaneForRA cp) {
          * pois sao os componentes sobre os quais existe evidencia
          * de falha produzida pelos probes.
          */
-        Set<Integer> candidateLinks =
-        new HashSet<>();
+        Set<Integer> candidateLinks
+                = new HashSet<>();
 
         for (Observation observation : observations) {
 
@@ -457,8 +483,8 @@ public void simulationInterface(ControlPlaneForRA cp) {
                 continue;
             }
 
-            int[] failedPathLinks =
-            observation.getFailedPathLinks();
+            int[] failedPathLinks
+                    = observation.getFailedPathLinks();
 
             if (failedPathLinks == null) {
                 continue;
@@ -470,45 +496,64 @@ public void simulationInterface(ControlPlaneForRA cp) {
         }
 
         System.out.println(
-            "[FC] Iniciando calculo diagnostico. "
-            + "Observacoes=" + observations.size()
-            + " | enlaces candidatos=" + candidateLinks.size()
-            + " | prior=" + scenarioPrior
-            + " | k=" + failureCentralityK
+                "[FC] Iniciando calculo diagnostico. "
+                + "Observacoes=" + observations.size()
+                + " | enlaces candidatos=" + candidateLinks.size()
+                + " | prior=" + scenarioPrior
+                + " | k=" + failureCentralityK
         );
+        int evaluatedLinks = 0;
+        int deterministicCandidates = 0;
+
+        double maxT1 = 0.0;
+        double maxRv = 0.0;
+        double maxT2 = 0.0;
+        double maxFc = 0.0;
 
         for (int linkId : candidateLinks) {
 
-            double t1 =
-            failureCentralityCalculator.calculateT1(
-                linkId,
-                linkStates,
-                observations
-            );
+            double t1
+                    = failureCentralityCalculator.calculateT1(
+                            linkId,
+                            linkStates,
+                            observations
+                    );
 
-            double rv =
-            failureCentralityCalculator.calculateRv(
-                linkId,
-                linkStates,
-                observations
-            );
+            double rv
+                    = failureCentralityCalculator.calculateRv(
+                            linkId,
+                            linkStates,
+                            observations
+                    );
 
-            double t2 =
-            failureCentralityCalculator.calculateT2(
-                rv,
-                scenarioPrior,
-                failureCentralityK
-            );
+            double t2
+                    = failureCentralityCalculator.calculateT2(
+                            rv,
+                            scenarioPrior,
+                            failureCentralityK
+                    );
 
-            double fc =
-        failureCentralityCalculator.calculateFailureCentrality(
-            linkId,
-            linkStates,
-            observations,
-            scenarioPrior,
-            failureCentralityK
-        );
+            double fc
+                    = failureCentralityCalculator.calculateFailureCentrality(
+                            linkId,
+                            linkStates,
+                            observations,
+                            scenarioPrior,
+                            failureCentralityK
+                    );
 
+            evaluatedLinks++;
+
+            if (t1 == 1.0) {
+                deterministicCandidates++;
+            }
+
+            maxT1 = Math.max(maxT1, t1);
+            maxRv = Math.max(maxRv, rv);
+            maxT2 = Math.max(maxT2, t2);
+            maxFc = Math.max(maxFc, fc);
+
+            /*
             System.out.println(
                 "[FC] link=" + linkId
                 + " state=" + linkStates.get(linkId)
@@ -517,16 +562,25 @@ public void simulationInterface(ControlPlaneForRA cp) {
                 + " T2=" + t2
                 + " FC=" + fc
             );
+             */
         }
+
+        System.out.println(
+                "[FC-SUMMARY] evaluatedLinks=" + evaluatedLinks
+                + " | deterministicT1=" + deterministicCandidates
+                + " | maxT1=" + maxT1
+                + " | maxRv=" + maxRv
+                + " | maxT2=" + maxT2
+                + " | maxFC=" + maxFc
+        );
     }
 
     /**
      * Aplica apenas inferencias deterministicas de falha.
      *
-     * Nesta etapa:
-     * - altera ComponentState somente quando T1 == 1.0;
-     * - NAO altera knownGraph;
-     * - NAO usa FC probabilistica intermediaria para confirmar falha.
+     * Nesta etapa: - altera ComponentState somente quando T1 == 1.0; - NAO
+     * altera knownGraph; - NAO usa FC probabilistica intermediaria para
+     * confirmar falha.
      */
     private void applyDeterministicFailureInferences() {
 
@@ -534,8 +588,8 @@ public void simulationInterface(ControlPlaneForRA cp) {
             return;
         }
 
-        Set<Integer> candidateLinks =
-        new HashSet<>();
+        Set<Integer> candidateLinks
+                = new HashSet<>();
 
         for (Observation observation : observations) {
 
@@ -543,8 +597,8 @@ public void simulationInterface(ControlPlaneForRA cp) {
                 continue;
             }
 
-            int[] failedPathLinks =
-            observation.getFailedPathLinks();
+            int[] failedPathLinks
+                    = observation.getFailedPathLinks();
 
             if (failedPathLinks == null) {
                 continue;
@@ -561,37 +615,35 @@ public void simulationInterface(ControlPlaneForRA cp) {
                 continue;
             }
 
-            double t1 =
-            failureCentralityCalculator.calculateT1(
-                linkId,
-                linkStates,
-                observations
-            );
+            double t1
+                    = failureCentralityCalculator.calculateT1(
+                            linkId,
+                            linkStates,
+                            observations
+                    );
 
             if (t1 == 1.0) {
                 linkStates.put(
-                    linkId,
-                    ComponentState.KNOWN_FAILED
+                        linkId,
+                        ComponentState.KNOWN_FAILED
                 );
 
                 System.out.println(
-                    "[FC-INFERENCE] link="
-                    + linkId
-                    + " -> KNOWN_FAILED"
+                        "[FC-INFERENCE] link="
+                        + linkId
+                        + " -> KNOWN_FAILED"
                 );
             }
         }
     }
 
     /**
-     * Atualiza o knownGraph usando apenas conhecimento confirmado
-     * pelo mecanismo de monitoramento.
+     * Atualiza o knownGraph usando apenas conhecimento confirmado pelo
+     * mecanismo de monitoramento.
      *
-     * Nesta etapa:
-     * - KNOWN_WORKING pode ser adicionado ao knownGraph;
-     * - KNOWN_FAILED nao e adicionado;
-     * - UNKNOWN nao altera o knownGraph;
-     * - NAO consulta postFailureGraph para decidir conhecimento.
+     * Nesta etapa: - KNOWN_WORKING pode ser adicionado ao knownGraph; -
+     * KNOWN_FAILED nao e adicionado; - UNKNOWN nao altera o knownGraph; - NAO
+     * consulta postFailureGraph para decidir conhecimento.
      */
     private boolean updateKnownGraphFromComponentStates() {
 
@@ -620,18 +672,18 @@ public void simulationInterface(ControlPlaneForRA cp) {
                     if (!knownGraph.isEdge(i, j)) {
 
                         knownGraph.addEdge(
-                            i,
-                            j,
-                            link.getWeight()
+                                i,
+                                j,
+                                link.getWeight()
                         );
 
                         addedToKnownGraph++;
                         learnedSomething = true;
 
                         System.out.println(
-                            "[FC-KNOWLEDGE] enlace confirmado operacional: "
-                            + i + " -> " + j
-                            + " | link=" + linkId
+                                "[FC-KNOWLEDGE] enlace confirmado operacional: "
+                                + i + " -> " + j
+                                + " | link=" + linkId
                         );
                     }
                 }
@@ -639,18 +691,18 @@ public void simulationInterface(ControlPlaneForRA cp) {
         }
 
         System.out.println(
-            "[FC-KNOWLEDGE] KNOWN_WORKING="
-            + confirmedWorking
-            + " | adicionados ao knownGraph="
-            + addedToKnownGraph
+                "[FC-KNOWLEDGE] KNOWN_WORKING="
+                + confirmedWorking
+                + " | adicionados ao knownGraph="
+                + addedToKnownGraph
         );
 
         return learnedSomething;
     }
+
     /* ============================================================
      * ETAPA 01 - ROTEAMENTO NORMAL DE FLUXOS
      * ============================================================ */
-
     @Override
     public void flowArrival(Flow flow) {
 
@@ -658,10 +710,10 @@ public void simulationInterface(ControlPlaneForRA cp) {
         int K = 1;
 
         ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-            fullGraph,
-            flow.getSource(),
-            flow.getDestination(),
-            K
+                fullGraph,
+                flow.getSource(),
+                flow.getDestination(),
+                K
         );
 
         if (paths == null || paths.length == 0 || paths[0] == null) {
@@ -684,7 +736,6 @@ public void simulationInterface(ControlPlaneForRA cp) {
     /* ============================================================
      * ETAPA 02 - ENTRADA DO DESASTRE E PREPARAÇÃO DA RECUPERAÇÃO
      * ============================================================ */
-
     @Override
     public void disasterArrival(DisasterArea area) {
 
@@ -736,41 +787,41 @@ public void simulationInterface(ControlPlaneForRA cp) {
         activeMonitors.clear();
         activeMonitors.addAll(initialMonitors);
 
-        Map<Integer, Integer> monitorUtility =
-        computeMonitorUtility(interrupted);
+        Map<Integer, Integer> monitorUtility
+                = computeMonitorUtility(interrupted);
 
         System.out.println(
-            "[MONITOR-UTILITY] candidates="
-            + monitorUtility.size()
-            + " | utility="
-            + monitorUtility
+                "[MONITOR-UTILITY] candidates="
+                + monitorUtility.size()
+                + " | utility="
+                + monitorUtility
         );
 
-        int bestMonitorCandidate =
-        selectBestMonitorCandidate(monitorUtility);
+        int bestMonitorCandidate
+                = selectBestMonitorCandidate(monitorUtility);
 
-        int bestMonitorUtility =
-        bestMonitorCandidate >= 0
-        ? monitorUtility.get(bestMonitorCandidate)
-        : -1;
+        int bestMonitorUtility
+                = bestMonitorCandidate >= 0
+                        ? monitorUtility.get(bestMonitorCandidate)
+                        : -1;
 
         System.out.println(
-            "[MONITOR-CANDIDATE] node="
-            + bestMonitorCandidate
-            + " | utility="
-            + bestMonitorUtility
+                "[MONITOR-CANDIDATE] node="
+                + bestMonitorCandidate
+                + " | utility="
+                + bestMonitorUtility
         );
 
         System.out.println(
-            "[MONITOR-PLACEMENT] affectedFlows=" + interrupted.size()
-            + " | logicalDemands=" + affectedDemandPairs.size()
-            + " | initialMonitors=" + initialMonitors.size()
-            + " | activeMonitors=" + activeMonitors.size()
-            + " | additionalBudget=" + additionalMonitorBudget
-            + " | residualBudget=" + monitorBudgetResidual
-            + " | initialMonitorNodes=" + initialMonitors
-            + " | additionalMonitorNodes=" + additionalMonitors
-            + " | activeMonitorNodes=" + activeMonitors
+                "[MONITOR-PLACEMENT] affectedFlows=" + interrupted.size()
+                + " | logicalDemands=" + affectedDemandPairs.size()
+                + " | initialMonitors=" + initialMonitors.size()
+                + " | activeMonitors=" + activeMonitors.size()
+                + " | additionalBudget=" + additionalMonitorBudget
+                + " | residualBudget=" + monitorBudgetResidual
+                + " | initialMonitorNodes=" + initialMonitors
+                + " | additionalMonitorNodes=" + additionalMonitors
+                + " | activeMonitorNodes=" + activeMonitors
         );
 
         // Executa o probe inicial de bootstrap da versão atualmente validada.
@@ -797,16 +848,16 @@ public void simulationInterface(ControlPlaneForRA cp) {
     /* ============================================================
      * ETAPA 03 - TRATAMENTO DE FLUXOS ATRASADOS
      * ============================================================ */
-
     @Override
     public void delayedFlowDeparture(Flow f) {
         // Nenhuma ação específica nesta versão.
     }
-    @Override
-public void delayedFlowArrival(Flow f) {
-    System.out.println("[ETAPA 03] Tratando fluxo atrasado ID=" + f.getID());
 
-    /*
+    @Override
+    public void delayedFlowArrival(Flow f) {
+        System.out.println("[ETAPA 03] Tratando fluxo atrasado ID=" + f.getID());
+
+        /*
      * Fluxos atrasados nao recebem conhecimento perfeito do estado fisico
      * pos-falha.
      *
@@ -822,35 +873,34 @@ public void delayedFlowArrival(Flow f) {
      * Nesta versao, o PRoTOn_ONS nao chama cp.delayFlow() diretamente;
      * portanto este callback permanece como tratamento compatível com
      * a interface RA, sem interferir no ciclo principal de recuperacao.
-     */
-    int K = 1;
+         */
+        int K = 1;
 
-    ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-        fullGraph,
-        f.getSource(),
-        f.getDestination(),
-        K
-    );
+        ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
+                fullGraph,
+                f.getSource(),
+                f.getDestination(),
+                K
+        );
 
-    boolean restored = tryRerouteAndRestore(f, paths);
+        boolean restored = tryRerouteAndRestore(f, paths);
 
-    if (!restored) {
-        cp.dropFlow(f);
-        f.updateTransmittedBw();
+        if (!restored) {
+            cp.dropFlow(f);
+            f.updateTransmittedBw();
+        }
     }
-}
-    
+
 
     /* ============================================================
      * ETAPA 04 - CONSTRUÇÃO DO GRAFO PÓS-FALHA
      * ============================================================ */
-
     /**
      * Constrói um grafo pós-falha contendo apenas enlaces disponíveis.
      *
-     * Diferença importante em relação a uma implementação ingênua:
-     *  - Enlaces interrompidos NÃO são adicionados ao grafo.
-     *  - Isso evita que o KSP tente usar enlaces quebrados com peso infinito.
+     * Diferença importante em relação a uma implementação ingênua: - Enlaces
+     * interrompidos NÃO são adicionados ao grafo. - Isso evita que o KSP tente
+     * usar enlaces quebrados com peso infinito.
      */
     private WeightedGraph buildPostFailureGraph(PhysicalTopology pt) {
         System.out.println("[ETAPA 04] Construindo grafo pos-falha.");
@@ -878,18 +928,16 @@ public void delayedFlowArrival(Flow f) {
      *
      * A visao inicial nao recebe informacao do estado real pos-falha.
      *
-     * Nesta etapa:
-     * - nenhum enlace e conhecido inicialmente;
-     * - enlaces somente entram no knownGraph quando forem
-     *   confirmados como KNOWN_WORKING pelo monitoramento;
-     * - nao consulta isIsInterupted();
-     * - nao utiliza probabilidade aleatoria de conhecimento inicial;
-     * - nao consulta postFailureGraph.
+     * Nesta etapa: - nenhum enlace e conhecido inicialmente; - enlaces somente
+     * entram no knownGraph quando forem confirmados como KNOWN_WORKING pelo
+     * monitoramento; - nao consulta isIsInterupted(); - nao utiliza
+     * probabilidade aleatoria de conhecimento inicial; - nao consulta
+     * postFailureGraph.
      */
     private WeightedGraph buildInitialKnownGraph(PhysicalTopology pt) {
 
         System.out.println(
-            "[ETAPA 04] Construindo knownGraph inicial sem conhecimento previo dos enlaces."
+                "[ETAPA 04] Construindo knownGraph inicial sem conhecimento previo dos enlaces."
         );
 
         int nodes = pt.getNumNodes();
@@ -897,7 +945,7 @@ public void delayedFlowArrival(Flow f) {
         WeightedGraph g = new WeightedGraph(nodes);
 
         System.out.println(
-            "[ETAPA 04] knownGraph inicial construido: 0 enlaces conhecidos."
+                "[ETAPA 04] knownGraph inicial construido: 0 enlaces conhecidos."
         );
 
         return g;
@@ -906,7 +954,6 @@ public void delayedFlowArrival(Flow f) {
     /* ============================================================
      * ETAPA 05 - CLASSIFICAÇÃO DE FLUXOS
      * ============================================================ */
-
     private List<Flow> selectCriticalFlows(List<Flow> interrupted) {
         System.out.println("[ETAPA 05] Classificando fluxos interrompidos.");
 
@@ -929,10 +976,9 @@ public void delayedFlowArrival(Flow f) {
     /* ============================================================
      * ETAPA 06 - RECUPERAÇÃO PROGRESSIVA
      * ============================================================ */
-
     private void progressiveRecovery(WeightedGraph postGraph,
-        List<Flow> criticalFlows,
-        List<Flow> nonCriticalFlows) {
+            List<Flow> criticalFlows,
+            List<Flow> nonCriticalFlows) {
 
         System.out.println("[ETAPA 06] Iniciando recuperacao progressiva.");
 
@@ -946,23 +992,21 @@ public void delayedFlowArrival(Flow f) {
     /**
      * Calcula um score para priorização dos fluxos.
      *
-     * O score combina:
-     *  - benefício: banda requisitada pelo fluxo;
-     *  - custo: distância/peso do menor caminho;
-     *  - número de hops;
-     *  - disponibilidade de slots ao longo da rota.
+     * O score combina: - benefício: banda requisitada pelo fluxo; - custo:
+     * distância/peso do menor caminho; - número de hops; - disponibilidade de
+     * slots ao longo da rota.
      *
-     * Essa função aproxima a ideia PRoTOn-like de priorizar recuperações
-     * com melhor relação benefício/custo.
+     * Essa função aproxima a ideia PRoTOn-like de priorizar recuperações com
+     * melhor relação benefício/custo.
      */
     private double computeScore(Flow f, WeightedGraph g) {
         double benefit = f.getBwReq();
 
         ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-            g,
-            f.getSource(),
-            f.getDestination(),
-            1
+                g,
+                f.getSource(),
+                f.getDestination(),
+                1
         );
 
         if (paths == null || paths.length == 0 || paths[0] == null) {
@@ -999,16 +1043,16 @@ public void delayedFlowArrival(Flow f) {
         double gamma = 0.2; // peso da disponibilidade de slots
 
         return alpha * (benefit * normCost)
-        + beta * normHops
-        + gamma * normSlots;
+                + beta * normHops
+                + gamma * normSlots;
     }
 
     /**
      * Calcula a utilidade dos candidatos a monitor adicional.
      *
-     * Para cada demanda logica pendente, considera ate K=10 caminhos
-     * candidatos no fullGraph. Um no recebe uma unidade de utilidade
-     * para cada caminho candidato do qual participa.
+     * Para cada demanda logica pendente, considera ate K=10 caminhos candidatos
+     * no fullGraph. Um no recebe uma unidade de utilidade para cada caminho
+     * candidato do qual participa.
      *
      * Demandas src-dst repetidas sao agregadas logicamente.
      *
@@ -1041,10 +1085,10 @@ public void delayedFlowArrival(Flow f) {
             }
 
             ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-                fullGraph,
-                src,
-                dst,
-                K
+                    fullGraph,
+                    src,
+                    dst,
+                    K
             );
 
             if (paths == null || paths.length == 0) {
@@ -1095,7 +1139,7 @@ public void delayedFlowArrival(Flow f) {
      * Retorna -1 quando nao existe candidato valido.
      */
     private int selectBestMonitorCandidate(
-        Map<Integer, Integer> monitorUtility) {
+            Map<Integer, Integer> monitorUtility) {
 
         if (monitorUtility == null || monitorUtility.isEmpty()) {
             return -1;
@@ -1105,15 +1149,15 @@ public void delayedFlowArrival(Flow f) {
         int bestMonitorUtility = -1;
 
         for (Map.Entry<Integer, Integer> entry
-            : monitorUtility.entrySet()) {
+                : monitorUtility.entrySet()) {
 
             int nodeId = entry.getKey();
             int utilityValue = entry.getValue();
 
             if (utilityValue > bestMonitorUtility
-                || (utilityValue == bestMonitorUtility
-                && (bestMonitorCandidate == -1
-                || nodeId < bestMonitorCandidate))) {
+                    || (utilityValue == bestMonitorUtility
+                    && (bestMonitorCandidate == -1
+                    || nodeId < bestMonitorCandidate))) {
 
                 bestMonitorCandidate = nodeId;
                 bestMonitorUtility = utilityValue;
@@ -1126,16 +1170,14 @@ public void delayedFlowArrival(Flow f) {
     /**
      * Seleciona deterministicamente o proximo probe de monitoramento.
      *
-     * A selecao utiliza somente:
-     * - fullGraph, que representa a topologia conhecida estruturalmente;
-     * - conjunto de monitores ativos;
-     * - estado de conhecimento dos enlaces;
-     * - probes ja executados.
+     * A selecao utiliza somente: - fullGraph, que representa a topologia
+     * conhecida estruturalmente; - conjunto de monitores ativos; - estado de
+     * conhecimento dos enlaces; - probes ja executados.
      *
      * O estado fisico pos-falha NAO e consultado durante a selecao.
      *
-     * Nesta heuristica, entre os caminhos candidatos nao redundantes,
-     * e escolhido aquele que contem a maior quantidade de enlaces UNKNOWN.
+     * Nesta heuristica, entre os caminhos candidatos nao redundantes, e
+     * escolhido aquele que contem a maior quantidade de enlaces UNKNOWN.
      */
     private Probe selectNextProbe(List<Flow> pending, int iteration) {
 
@@ -1143,36 +1185,36 @@ public void delayedFlowArrival(Flow f) {
             return null;
         }
 
-        List<Integer> orderedActiveMonitors =
-        new ArrayList<>(activeMonitors);
+        List<Integer> orderedActiveMonitors
+                = new ArrayList<>(activeMonitors);
 
         Collections.sort(orderedActiveMonitors);
 
         System.out.println(
-            "[PROBE-MONITORS] iteration="
-            + iteration
-            + " | activeMonitors="
-            + orderedActiveMonitors
+                "[PROBE-MONITORS] iteration="
+                + iteration
+                + " | activeMonitors="
+                + orderedActiveMonitors
         );
 
         int monitorPairs = 0;
 
         for (int i = 0; i < orderedActiveMonitors.size(); i++) {
-         for (int j = 0; j < orderedActiveMonitors.size(); j++) {
+            for (int j = 0; j < orderedActiveMonitors.size(); j++) {
 
-              if (i == j) {
-                 continue;
-         }
+                if (i == j) {
+                    continue;
+                }
 
-               monitorPairs++;
-           }
+                monitorPairs++;
+            }
         }
 
         System.out.println(
-            "[PROBE-MONITOR-PAIRS] iteration="
-            + iteration
-            + " | pairs="
-            + monitorPairs
+                "[PROBE-MONITOR-PAIRS] iteration="
+                + iteration
+                + " | pairs="
+                + monitorPairs
         );
 
         int bestProbeSrc = -1;
@@ -1185,26 +1227,26 @@ public void delayedFlowArrival(Flow f) {
 
         for (int i = 0; i < orderedActiveMonitors.size(); i++) {
 
-           for (int j = 0; j < orderedActiveMonitors.size(); j++) {
+            for (int j = 0; j < orderedActiveMonitors.size(); j++) {
 
-               if (i == j) {
-                continue;
-        }
+                if (i == j) {
+                    continue;
+                }
 
-           int srcMonitor = orderedActiveMonitors.get(i);
-           int dstMonitor = orderedActiveMonitors.get(j);
+                int srcMonitor = orderedActiveMonitors.get(i);
+                int dstMonitor = orderedActiveMonitors.get(j);
 
-                ArrayList<Integer>[] monitorPaths =
-                YenKSP.kShortestPaths(
-                    fullGraph,
-                    srcMonitor,
-                    dstMonitor,
-                    1
-                );
+                ArrayList<Integer>[] monitorPaths
+                        = YenKSP.kShortestPaths(
+                                fullGraph,
+                                srcMonitor,
+                                dstMonitor,
+                                1
+                        );
                 if (monitorPaths != null
-                    && monitorPaths.length > 0
-                    && monitorPaths[0] != null
-                    && !monitorPaths[0].isEmpty()) {
+                        && monitorPaths.length > 0
+                        && monitorPaths[0] != null
+                        && !monitorPaths[0].isEmpty()) {
 
                     monitorPairPaths++;
 
@@ -1217,14 +1259,14 @@ public void delayedFlowArrival(Flow f) {
                     int monitorUnknownCount = 0;
                     boolean validMonitorPath = true;
 
-                    int[] monitorLinks =
-                    new int[monitorNodes.length - 1];
+                    int[] monitorLinks
+                            = new int[monitorNodes.length - 1];
 
                     for (int k = 0; k < monitorNodes.length - 1; k++) {
 
                         Link link = cp.getPT().getLink(
-                            monitorNodes[k],
-                            monitorNodes[k + 1]
+                                monitorNodes[k],
+                                monitorNodes[k + 1]
                         );
 
                         if (link == null) {
@@ -1240,8 +1282,8 @@ public void delayedFlowArrival(Flow f) {
                     }
 
                     if (validMonitorPath
-                        && monitorUnknownCount > 0
-                        && !isRedundantProbe(monitorLinks)) {
+                            && monitorUnknownCount > 0
+                            && !isRedundantProbe(monitorLinks)) {
 
                         if (monitorUnknownCount > bestProbeUnknownCount) {
 
@@ -1252,52 +1294,53 @@ public void delayedFlowArrival(Flow f) {
                             bestProbeNodes = monitorNodes;
                             bestProbeLinks = monitorLinks;
                         }
-
+                        /*
                         System.out.println(
                             "[PROBE-MONITOR-CANDIDATE] iteration="
                             + iteration
                             + " | src="
                             + srcMonitor
                             + " | dst="
-                            + dstMonitor
+                            + dstMonitor80
                             + " | unknownLinks="
                             + monitorUnknownCount
                         );
+                         */
                     }
                 }
             }
         }
 
         System.out.println(
-            "[PROBE-MONITOR-PATHS] iteration="
-            + iteration
-            + " | pairsWithPath="
-            + monitorPairPaths
+                "[PROBE-MONITOR-PATHS] iteration="
+                + iteration
+                + " | pairsWithPath="
+                + monitorPairPaths
         );
 
         System.out.println(
-            "[PROBE-MONITOR-BEST] iteration="
-            + iteration
-            + " | src="
-            + bestProbeSrc
-            + " | dst="
-            + bestProbeDst
-            + " | unknownLinks="
-            + bestProbeUnknownCount
+                "[PROBE-MONITOR-BEST] iteration="
+                + iteration
+                + " | src="
+                + bestProbeSrc
+                + " | dst="
+                + bestProbeDst
+                + " | unknownLinks="
+                + bestProbeUnknownCount
         );
 
         if (bestProbeSrc >= 0
-            && bestProbeDst >= 0
-            && bestProbeNodes != null
-            && bestProbeLinks != null
-            && bestProbeUnknownCount > 0) {
+                && bestProbeDst >= 0
+                && bestProbeNodes != null
+                && bestProbeLinks != null
+                && bestProbeUnknownCount > 0) {
 
             return new Probe(
-                bestProbeSrc,
-                bestProbeDst,
-                bestProbeNodes,
-                bestProbeLinks,
-                iteration
+                    bestProbeSrc,
+                    bestProbeDst,
+                    bestProbeNodes,
+                    bestProbeLinks,
+                    iteration
             );
         }
         return null;
@@ -1320,7 +1363,7 @@ public void delayedFlowArrival(Flow f) {
             int[] previousLinks = previousProbe.getPathLinks();
 
             if (previousLinks == null
-                || previousLinks.length != candidateLinks.length) {
+                    || previousLinks.length != candidateLinks.length) {
                 continue;
             }
 
@@ -1345,16 +1388,18 @@ public void delayedFlowArrival(Flow f) {
     /**
      * Restaura fluxos críticos de forma progressiva.
      *
-     * <p>A cada iteração:
+     * <p>
+     * A cada iteração:
      * <ol>
-     *   <li>pode ativar no máximo um monitor adicional, respeitando Δ;</li>
-     *   <li>seleciona e executa, quando existir, um novo probe informativo;</li>
-     *   <li>atualiza observações, Failure Centrality e {@code knownGraph};</li>
-     *   <li>ordena os fluxos pendentes por score e tenta restaurá-los;</li>
-     *   <li>remove da lista os fluxos restaurados.</li>
+     * <li>pode ativar no máximo um monitor adicional, respeitando Δ;</li>
+     * <li>seleciona e executa, quando existir, um novo probe informativo;</li>
+     * <li>atualiza observações, Failure Centrality e {@code knownGraph};</li>
+     * <li>ordena os fluxos pendentes por score e tenta restaurá-los;</li>
+     * <li>remove da lista os fluxos restaurados.</li>
      * </ol>
      *
-     * <p>Se não houver restauração mas um probe informativo tiver sido executado,
+     * <p>
+     * Se não houver restauração mas um probe informativo tiver sido executado,
      * o processo continua. A recuperação termina naturalmente quando nenhum
      * fluxo é restaurado e nenhum novo probe informativo está disponível.
      */
@@ -1362,8 +1407,8 @@ public void delayedFlowArrival(Flow f) {
         int K = 10;
 
         // Ordenação inicial simples por maior banda.
-        Collections.sort(criticalFlows, (f1, f2) ->
-            Integer.compare(f2.getBwReq(), f1.getBwReq())
+        Collections.sort(criticalFlows, (f1, f2)
+                -> Integer.compare(f2.getBwReq(), f1.getBwReq())
         );
 
         List<Flow> pending = new ArrayList<>(criticalFlows);
@@ -1376,30 +1421,30 @@ public void delayedFlowArrival(Flow f) {
          * O diagnóstico é deliberadamente separado do mecanismo decisório.
          */
         System.out.println(
-            "[PHYSICAL-RESTORABILITY] Verificando caminhos fisicos pos-falha."
+                "[PHYSICAL-RESTORABILITY] Verificando caminhos fisicos pos-falha."
         );
 
         for (Flow f : criticalFlows) {
             ArrayList<Integer>[] physicalPaths = YenKSP.kShortestPaths(
-                postGraph,
-                f.getSource(),
-                f.getDestination(),
-                1
+                    postGraph,
+                    f.getSource(),
+                    f.getDestination(),
+                    1
             );
 
-            boolean physicalPathExists =
-            physicalPaths != null
-            && physicalPaths.length > 0
-            && physicalPaths[0] != null
-            && !physicalPaths[0].isEmpty();
+            boolean physicalPathExists
+                    = physicalPaths != null
+                    && physicalPaths.length > 0
+                    && physicalPaths[0] != null
+                    && !physicalPaths[0].isEmpty();
 
             System.out.println(
-                "[PHYSICAL-RESTORABILITY] flow=" + f.getID()
-                + " | src=" + f.getSource()
-                + " | dst=" + f.getDestination()
-                + " | pathExists=" + physicalPathExists
-                + " | path="
-                + (physicalPathExists ? physicalPaths[0].toString() : "[]")
+                    "[PHYSICAL-RESTORABILITY] flow=" + f.getID()
+                    + " | src=" + f.getSource()
+                    + " | dst=" + f.getDestination()
+                    + " | pathExists=" + physicalPathExists
+                    + " | path="
+                    + (physicalPathExists ? physicalPaths[0].toString() : "[]")
             );
 
             if (physicalPathExists) {
@@ -1413,43 +1458,43 @@ public void delayedFlowArrival(Flow f) {
             iteration++;
 
             System.out.println(
-                "[ETAPA 06] Iteracao progressiva=" + iteration
-                + " | Pendentes=" + pending.size()
+                    "[ETAPA 06] Iteracao progressiva=" + iteration
+                    + " | Pendentes=" + pending.size()
             );
 
             if (monitorBudgetResidual > 0) {
 
-                Map<Integer, Integer> monitorUtility =
-                computeMonitorUtility(pending);
+                Map<Integer, Integer> monitorUtility
+                        = computeMonitorUtility(pending);
 
-                int bestMonitorCandidate =
-                selectBestMonitorCandidate(monitorUtility);
+                int bestMonitorCandidate
+                        = selectBestMonitorCandidate(monitorUtility);
 
                 if (bestMonitorCandidate >= 0) {
 
-                    int bestMonitorUtility =
-                    monitorUtility.get(bestMonitorCandidate);
+                    int bestMonitorUtility
+                            = monitorUtility.get(bestMonitorCandidate);
 
                     if (bestMonitorUtility > 0) {
 
-                        boolean monitorActivated =
-                        activateAdditionalMonitor(bestMonitorCandidate);
+                        boolean monitorActivated
+                                = activateAdditionalMonitor(bestMonitorCandidate);
 
                         System.out.println(
-                            "[MONITOR-ACTIVATION] iteration="
-                            + iteration
-                            + " | node="
-                            + bestMonitorCandidate
-                            + " | utility="
-                            + bestMonitorUtility
-                            + " | activated="
-                            + monitorActivated
-                            + " | additionalMonitors="
-                            + additionalMonitors.size()
-                            + " | activeMonitors="
-                            + activeMonitors.size()
-                            + " | residualBudget="
-                            + monitorBudgetResidual
+                                "[MONITOR-ACTIVATION] iteration="
+                                + iteration
+                                + " | node="
+                                + bestMonitorCandidate
+                                + " | utility="
+                                + bestMonitorUtility
+                                + " | activated="
+                                + monitorActivated
+                                + " | additionalMonitors="
+                                + additionalMonitors.size()
+                                + " | activeMonitors="
+                                + activeMonitors.size()
+                                + " | residualBudget="
+                                + monitorBudgetResidual
                         );
                     }
                 }
@@ -1466,10 +1511,10 @@ public void delayedFlowArrival(Flow f) {
             if (selectedProbe != null) {
 
                 System.out.println(
-                    "[PROBE-SELECTION] iteration=" + iteration
-                    + " | src=" + selectedProbe.getSourceMonitor()
-                    + " | dst=" + selectedProbe.getDestinationMonitor()
-                    + " | links=" + selectedProbe.getPathLinks().length
+                        "[PROBE-SELECTION] iteration=" + iteration
+                        + " | src=" + selectedProbe.getSourceMonitor()
+                        + " | dst=" + selectedProbe.getDestinationMonitor()
+                        + " | links=" + selectedProbe.getPathLinks().length
                 );
 
                 /*
@@ -1485,20 +1530,20 @@ public void delayedFlowArrival(Flow f) {
                  * Converte o resultado do probe em conhecimento observável
                  * pelo algoritmo.
                  */
-                Observation selectedObservation =
-                createObservation(selectedProbe);
+                Observation selectedObservation
+                        = createObservation(selectedProbe);
 
                 observations.add(selectedObservation);
 
                 System.out.println(
-                    "[PROBE-EXECUTION] iteration=" + iteration
-                    + " | src=" + selectedProbe.getSourceMonitor()
-                    + " | dst=" + selectedProbe.getDestinationMonitor()
-                    + " | result=" + selectedResult
-                    + " | workingLinks="
-                    + selectedObservation.getWorkingLinksConfirmed().length
-                    + " | failedPathLinks="
-                    + selectedObservation.getFailedPathLinks().length
+                        "[PROBE-EXECUTION] iteration=" + iteration
+                        + " | src=" + selectedProbe.getSourceMonitor()
+                        + " | dst=" + selectedProbe.getDestinationMonitor()
+                        + " | result=" + selectedResult
+                        + " | workingLinks="
+                        + selectedObservation.getWorkingLinksConfirmed().length
+                        + " | failedPathLinks="
+                        + selectedObservation.getFailedPathLinks().length
                 );
                 calculateFailureCentralityDiagnostics();
                 applyDeterministicFailureInferences();
@@ -1507,8 +1552,8 @@ public void delayedFlowArrival(Flow f) {
             } else {
 
                 System.out.println(
-                    "[PROBE-SELECTION] iteration=" + iteration
-                    + " | nenhum probe informativo encontrado"
+                        "[PROBE-SELECTION] iteration=" + iteration
+                        + " | nenhum probe informativo encontrado"
                 );
             }
 
@@ -1516,10 +1561,10 @@ public void delayedFlowArrival(Flow f) {
 
             // Ordenação dinâmica por score PRoTOn-like.
             pending.sort((f1, f2) -> {
-                    double score1 = computeScore(f1, knownGraph);
-                    double score2 = computeScore(f2, knownGraph);
-                    return Double.compare(score2, score1);
-                });
+                double score1 = computeScore(f1, knownGraph);
+                double score2 = computeScore(f2, knownGraph);
+                return Double.compare(score2, score1);
+            });
 
             Iterator<Flow> it = pending.iterator();
 
@@ -1527,23 +1572,23 @@ public void delayedFlowArrival(Flow f) {
                 Flow f = it.next();
 
                 System.out.println(
-                    "[ETAPA 06] Tentando restaurar fluxo ID=" + f.getID()
-                    + " src=" + f.getSource()
-                    + " dst=" + f.getDestination()
-                    + " bw=" + f.getBwReq()
+                        "[ETAPA 06] Tentando restaurar fluxo ID=" + f.getID()
+                        + " src=" + f.getSource()
+                        + " dst=" + f.getDestination()
+                        + " bw=" + f.getBwReq()
                 );
 
                 debugNodeDegree(
-                    knownGraph,
-                    f.getSource(),
-                    f.getDestination()
+                        knownGraph,
+                        f.getSource(),
+                        f.getDestination()
                 );
 
                 ArrayList<Integer>[] paths = YenKSP.kShortestPaths(
-                    knownGraph,
-                    f.getSource(),
-                    f.getDestination(),
-                    K
+                        knownGraph,
+                        f.getSource(),
+                        f.getDestination(),
+                        K
                 );
 
                 boolean recovered = tryRecovery(f, paths);
@@ -1551,7 +1596,7 @@ public void delayedFlowArrival(Flow f) {
                 if (recovered) {
 
                     System.out.println(
-                        "[ETAPA 06] Fluxo restaurado ID=" + f.getID()
+                            "[ETAPA 06] Fluxo restaurado ID=" + f.getID()
                     );
 
                     it.remove();
@@ -1560,8 +1605,8 @@ public void delayedFlowArrival(Flow f) {
                 } else {
 
                     System.out.println(
-                        "[ETAPA 06] Fluxo nao restaurado nesta iteracao ID="
-                        + f.getID()
+                            "[ETAPA 06] Fluxo nao restaurado nesta iteracao ID="
+                            + f.getID()
                     );
                 }
             }
@@ -1571,17 +1616,17 @@ public void delayedFlowArrival(Flow f) {
                 if (selectedProbe != null) {
 
                     System.out.println(
-                        "[ETAPA 06] Nenhuma restauracao, mas um novo probe foi executado. "
-                        + "Iniciando nova iteracao de monitoramento."
+                            "[ETAPA 06] Nenhuma restauracao, mas um novo probe foi executado. "
+                            + "Iniciando nova iteracao de monitoramento."
                     );
 
                     continue;
                 }
 
                 System.out.println(
-                    "[ETAPA 06] Nenhum fluxo restaurado, nenhum novo enlace conhecido "
-                    + "e nenhum probe informativo disponivel. "
-                    + "Encerrando recuperacao progressiva."
+                        "[ETAPA 06] Nenhum fluxo restaurado, nenhum novo enlace conhecido "
+                        + "e nenhum probe informativo disponivel. "
+                        + "Encerrando recuperacao progressiva."
                 );
 
                 break;
@@ -1592,14 +1637,15 @@ public void delayedFlowArrival(Flow f) {
         for (Flow f : pending) {
 
             System.out.println(
-                "[ETAPA 06] Fluxo nao recuperado apos iteracoes -> dropFlow ID="
-                + f.getID()
+                    "[ETAPA 06] Fluxo nao recuperado apos iteracoes -> dropFlow ID="
+                    + f.getID()
             );
 
             cp.dropFlow(f);
             f.updateTransmittedBw();
         }
     }
+
     private void restoreNonCriticalFlows(WeightedGraph postGraph, List<Flow> nonCriticalFlows) {
         // Futuro: aplicar lógica semelhante aos críticos, mas com menor prioridade.
     }
@@ -1607,10 +1653,9 @@ public void delayedFlowArrival(Flow f) {
     /* ============================================================
      * ETAPA 07 - ROTEAMENTO DE FLUXOS NOVOS
      * ============================================================ */
-
     /**
-     * Tenta alocar um fluxo novo usando caminhos candidatos.
-     * Usado para chegadas normais, fora do contexto de recuperação de desastre.
+     * Tenta alocar um fluxo novo usando caminhos candidatos. Usado para
+     * chegadas normais, fora do contexto de recuperação de desastre.
      */
     private boolean tryRerouteAndRestore(Flow f, ArrayList<Integer>[] paths) {
 
@@ -1652,9 +1697,9 @@ public void delayedFlowArrival(Flow f) {
             f.setModulation(modulation);
 
             int requiredSlots = Modulation.convertRateToSlot(
-                f.getBwReq(),
-                EONPhysicalTopology.getSlotSize(),
-                modulation
+                    f.getBwReq(),
+                    EONPhysicalTopology.getSlotSize(),
+                    modulation
             );
 
             if (requiredSlots >= 100000) {
@@ -1668,16 +1713,16 @@ public void delayedFlowArrival(Flow f) {
             }
 
             int[] firstSlot = ((EONLink) cp.getPT().getLink(links[0]))
-            .getSlotsAvailableToArray(requiredSlots);
+                    .getSlotsAvailableToArray(requiredSlots);
 
             for (int slot : firstSlot) {
                 EONLightPath lp = cp.createCandidateEONLightPath(
-                    f.getSource(),
-                    f.getDestination(),
-                    links,
-                    slot,
-                    slot + requiredSlots - 1,
-                    modulation
+                        f.getSource(),
+                        f.getDestination(),
+                        links,
+                        slot,
+                        slot + requiredSlots - 1,
+                        modulation
                 );
 
                 if ((id = cp.getVT().createLightpath(lp)) >= 0) {
@@ -1698,16 +1743,14 @@ public void delayedFlowArrival(Flow f) {
     /* ============================================================
      * ETAPA 08 - RECUPERAÇÃO DE FLUXOS INTERROMPIDOS
      * ============================================================ */
-
     /**
      * Tenta recuperar um fluxo interrompido.
      *
-     * Importante:
-     *  - Usa acceptFlow em vez de rerouteFlow, pois o fluxo interrompido pode
-     *    não estar mais em estado interno adequado para reroute no ONS.
-     *  - Aplica limite de tentativas por caminho.
-     *  - Utiliza apenas caminhos disponiveis na visao conhecida da rede.
-     *  - Preserva as restricoes EON de modulacao, slots e lightpaths.
+     * Importante: - Usa acceptFlow em vez de rerouteFlow, pois o fluxo
+     * interrompido pode não estar mais em estado interno adequado para reroute
+     * no ONS. - Aplica limite de tentativas por caminho. - Utiliza apenas
+     * caminhos disponiveis na visao conhecida da rede. - Preserva as restricoes
+     * EON de modulacao, slots e lightpaths.
      */
     private boolean tryRecovery(Flow f, ArrayList<Integer>[] paths) {
         System.out.println("[ETAPA 08] Iniciando tentativa de recuperacao do fluxo ID=" + f.getID());
@@ -1722,11 +1765,17 @@ public void delayedFlowArrival(Flow f) {
 
         OUTER:
         for (ArrayList<Integer> path : paths) {
-            System.out.println("[ETAPA 08] Caminho candidato para fluxo ID=" + f.getID() + ": " + path);
 
             if (path == null || path.isEmpty()) {
                 continue;
             }
+
+            System.out.println(
+                    "[ETAPA 08] Caminho candidato para fluxo ID="
+                    + f.getID()
+                    + ": "
+                    + path
+            );
 
             int[] nodes = convertIntegers(path);
             if (nodes.length == 0) {
@@ -1755,42 +1804,42 @@ public void delayedFlowArrival(Flow f) {
             // este caminho é descartado e o algoritmo tenta o próximo candidato.
             if (modulation < 0) {
                 System.out.println("[ETAPA 08] Rota descartada: nenhuma modulacao suporta oficialmente o fluxo ID="
-                    + f.getID()
-                    + " rotaSize=" + sizeRoute);
+                        + f.getID()
+                        + " rotaSize=" + sizeRoute);
                 continue;
             }
 
             f.setModulation(modulation);
 
             int requiredSlots = Modulation.convertRateToSlot(
-                f.getBwReq(),
-                EONPhysicalTopology.getSlotSize(),
-                modulation
+                    f.getBwReq(),
+                    EONPhysicalTopology.getSlotSize(),
+                    modulation
             );
 
             if (requiredSlots >= 100000) {
                 System.out.println("[ETAPA 08] Modulacao invalida para fluxo ID=" + f.getID()
-                    + " rotaSize=" + sizeRoute
-                    + " requiredSlots=" + requiredSlots);
+                        + " rotaSize=" + sizeRoute
+                        + " requiredSlots=" + requiredSlots);
                 continue;
             }
 
             System.out.println("[ETAPA 08] Fluxo ID=" + f.getID()
-                + " rotaSize=" + sizeRoute
-                + " modulation=" + modulation
-                + " requiredSlots=" + requiredSlots);
+                    + " rotaSize=" + sizeRoute
+                    + " modulation=" + modulation
+                    + " requiredSlots=" + requiredSlots);
 
             for (int linkId : links) {
                 if (!((EONLink) cp.getPT().getLink(linkId)).hasSlotsAvaiable(requiredSlots)) {
                     System.out.println("[ETAPA 08] Sem slots no link ID=" + linkId
-                        + " para fluxo ID=" + f.getID()
-                        + " requiredSlots=" + requiredSlots);
+                            + " para fluxo ID=" + f.getID()
+                            + " requiredSlots=" + requiredSlots);
                     continue OUTER;
                 }
             }
 
             int[] firstSlot = ((EONLink) cp.getPT().getLink(links[0]))
-            .getSlotsAvailableToArray(requiredSlots);
+                    .getSlotsAvailableToArray(requiredSlots);
 
             System.out.println("[ETAPA 08] Quantidade de slots candidatos no primeiro link: " + firstSlot.length);
 
@@ -1807,22 +1856,22 @@ public void delayedFlowArrival(Flow f) {
                 attempts++;
 
                 System.out.println("[ETAPA 08] Tentando criar lightpath no slot inicial=" + slot
-                    + " slotFinal=" + (slot + requiredSlots - 1));
+                        + " slotFinal=" + (slot + requiredSlots - 1));
 
                 EONLightPath lp = cp.createCandidateEONLightPath(
-                    f.getSource(),
-                    f.getDestination(),
-                    links,
-                    slot,
-                    slot + requiredSlots - 1,
-                    modulation
+                        f.getSource(),
+                        f.getDestination(),
+                        links,
+                        slot,
+                        slot + requiredSlots - 1,
+                        modulation
                 );
 
                 if ((id = cp.getVT().createLightpath(lp)) >= 0) {
                     lps[0] = cp.getVT().getLightpath(id);
 
                     System.out.println("[ETAPA 08] Lightpath criado ID=" + id
-                        + " para fluxo ID=" + f.getID());
+                            + " para fluxo ID=" + f.getID());
 
                     // Reprovisiona o fluxo interrompido.
                     if (cp.acceptFlow(f.getID(), lps)) {
@@ -1836,12 +1885,12 @@ public void delayedFlowArrival(Flow f) {
                         return true;
                     } else {
                         System.out.println("[ETAPA 08] acceptFlow recusou fluxo ID=" + f.getID()
-                            + ". Desalocando lightpath ID=" + id);
+                                + ". Desalocando lightpath ID=" + id);
                         cp.getVT().deallocatedLightpath(id);
                     }
                 } else {
                     System.out.println("[ETAPA 08] Falha ao criar lightpath para fluxo ID=" + f.getID()
-                        + " no slot inicial=" + slot);
+                            + " no slot inicial=" + slot);
                 }
             }
         }
@@ -1853,36 +1902,37 @@ public void delayedFlowArrival(Flow f) {
     /**
      * Diagnóstico experimental de pré-viabilidade EON.
      *
-     * <p>Usa até K=10 caminhos do {@code postGraph} apenas para validação offline.
+     * <p>
+     * Usa até K=10 caminhos do {@code postGraph} apenas para validação offline.
      * Verifica alcance/modulação, quantidade de slots e continuidade espectral,
      * mas NÃO cria lightpath e NÃO altera decisões do algoritmo.
      */
     private void diagnoseEONRestorability(
-        Flow f,
-        WeightedGraph postGraph) {
+            Flow f,
+            WeightedGraph postGraph) {
 
         System.out.println(
-            "[EON-RESTORABILITY] Iniciando diagnostico para flow="
-            + f.getID()
-            + " | src=" + f.getSource()
-            + " | dst=" + f.getDestination()
+                "[EON-RESTORABILITY] Iniciando diagnostico para flow="
+                + f.getID()
+                + " | src=" + f.getSource()
+                + " | dst=" + f.getDestination()
         );
 
         final int K = 10;
 
-        ArrayList<Integer>[] paths =
-        YenKSP.kShortestPaths(
-            postGraph,
-            f.getSource(),
-            f.getDestination(),
-            K
-        );
+        ArrayList<Integer>[] paths
+                = YenKSP.kShortestPaths(
+                        postGraph,
+                        f.getSource(),
+                        f.getDestination(),
+                        K
+                );
 
         if (paths == null || paths.length == 0) {
             System.out.println(
-                "[EON-RESTORABILITY] flow="
-                + f.getID()
-                + " | physicalPath=false"
+                    "[EON-RESTORABILITY] flow="
+                    + f.getID()
+                    + " | physicalPath=false"
             );
             return;
         }
@@ -1908,52 +1958,52 @@ public void delayedFlowArrival(Flow f) {
             int[] links = new int[nodes.length - 1];
 
             for (int j = 0; j < nodes.length - 1; j++) {
-                links[j] =
-                cp.getPT()
-                .getLink(nodes[j], nodes[j + 1])
-                .getID();
+                links[j]
+                        = cp.getPT()
+                                .getLink(nodes[j], nodes[j + 1])
+                                .getID();
             }
 
             double sizeRoute = 0;
 
             for (int linkId : links) {
-                sizeRoute +=
-                cp.getPT()
-                .getLink(linkId)
-                .getWeight();
+                sizeRoute
+                        += cp.getPT()
+                                .getLink(linkId)
+                                .getWeight();
             }
 
-            int modulation =
-            Modulation.getBestModulation(sizeRoute);
+            int modulation
+                    = Modulation.getBestModulation(sizeRoute);
 
             if (modulation < 0) {
 
                 System.out.println(
-                    "[EON-RESTORABILITY] flow="
-                    + f.getID()
-                    + " | pathIndex=" + pathIndex
-                    + " | modulationSupported=false"
-                    + " | routeSize=" + sizeRoute
+                        "[EON-RESTORABILITY] flow="
+                        + f.getID()
+                        + " | pathIndex=" + pathIndex
+                        + " | modulationSupported=false"
+                        + " | routeSize=" + sizeRoute
                 );
 
                 continue;
             }
 
-            int requiredSlots =
-            Modulation.convertRateToSlot(
-                f.getBwReq(),
-                EONPhysicalTopology.getSlotSize(),
-                modulation
-            );
+            int requiredSlots
+                    = Modulation.convertRateToSlot(
+                            f.getBwReq(),
+                            EONPhysicalTopology.getSlotSize(),
+                            modulation
+                    );
 
             if (requiredSlots >= 100000) {
 
                 System.out.println(
-                    "[EON-RESTORABILITY] flow="
-                    + f.getID()
-                    + " | pathIndex=" + pathIndex
-                    + " | invalidRequiredSlots="
-                    + requiredSlots
+                        "[EON-RESTORABILITY] flow="
+                        + f.getID()
+                        + " | pathIndex=" + pathIndex
+                        + " | invalidRequiredSlots="
+                        + requiredSlots
                 );
 
                 continue;
@@ -1963,19 +2013,19 @@ public void delayedFlowArrival(Flow f) {
 
             for (int linkId : links) {
 
-                EONLink link =
-                (EONLink) cp.getPT().getLink(linkId);
+                EONLink link
+                        = (EONLink) cp.getPT().getLink(linkId);
 
                 if (!link.hasSlotsAvaiable(requiredSlots)) {
 
                     eachLinkHasCapacity = false;
 
                     System.out.println(
-                        "[EON-RESTORABILITY] flow="
-                        + f.getID()
-                        + " | pathIndex=" + pathIndex
-                        + " | link=" + linkId
-                        + " | hasRequiredSlots=false"
+                            "[EON-RESTORABILITY] flow="
+                            + f.getID()
+                            + " | pathIndex=" + pathIndex
+                            + " | link=" + linkId
+                            + " | hasRequiredSlots=false"
                     );
 
                     break;
@@ -1996,9 +2046,9 @@ public void delayedFlowArrival(Flow f) {
 
             for (int linkId : links) {
 
-                int[] availableSlots =
-                ((EONLink) cp.getPT().getLink(linkId))
-                .getSlotsAvailableToArray(requiredSlots);
+                int[] availableSlots
+                        = ((EONLink) cp.getPT().getLink(linkId))
+                                .getSlotsAvailableToArray(requiredSlots);
 
                 Set<Integer> linkSlots = new HashSet<>();
 
@@ -2017,21 +2067,21 @@ public void delayedFlowArrival(Flow f) {
                 }
             }
 
-            int commonSlotCount =
-            commonSlots == null
-            ? 0
-            : commonSlots.size();
+            int commonSlotCount
+                    = commonSlots == null
+                            ? 0
+                            : commonSlots.size();
 
             System.out.println(
-                "[EON-RESTORABILITY] flow="
-                + f.getID()
-                + " | pathIndex=" + pathIndex
-                + " | path=" + path
-                + " | routeSize=" + sizeRoute
-                + " | modulation=" + modulation
-                + " | requiredSlots=" + requiredSlots
-                + " | commonSlotStarts="
-                + commonSlotCount
+                    "[EON-RESTORABILITY] flow="
+                    + f.getID()
+                    + " | pathIndex=" + pathIndex
+                    + " | path=" + path
+                    + " | routeSize=" + sizeRoute
+                    + " | modulation=" + modulation
+                    + " | requiredSlots=" + requiredSlots
+                    + " | commonSlotStarts="
+                    + commonSlotCount
             );
 
             if (commonSlotCount > 0) {
@@ -2039,10 +2089,10 @@ public void delayedFlowArrival(Flow f) {
                 preAllocationFeasible = true;
 
                 System.out.println(
-                    "[EON-RESTORABILITY] flow="
-                    + f.getID()
-                    + " | RESULT=PREALLOCATION_FEASIBLE"
-                    + " | pathIndex=" + pathIndex
+                        "[EON-RESTORABILITY] flow="
+                        + f.getID()
+                        + " | RESULT=PREALLOCATION_FEASIBLE"
+                        + " | pathIndex=" + pathIndex
                 );
 
                 break;
@@ -2052,9 +2102,9 @@ public void delayedFlowArrival(Flow f) {
         if (!preAllocationFeasible) {
 
             System.out.println(
-                "[EON-RESTORABILITY] flow="
-                + f.getID()
-                + " | RESULT=NO_PREALLOCATION_FEASIBLE_PATH"
+                    "[EON-RESTORABILITY] flow="
+                    + f.getID()
+                    + " | RESULT=NO_PREALLOCATION_FEASIBLE_PATH"
             );
         }
     }
@@ -2062,7 +2112,6 @@ public void delayedFlowArrival(Flow f) {
     /* ============================================================
      * ETAPA 10 - MÉTODOS AUXILIARES
      * ============================================================ */
-
     private int[] convertIntegers(ArrayList<Integer> integers) {
         int[] ret = new int[integers.size()];
         for (int i = 0; i < ret.length; i++) {
@@ -2072,8 +2121,8 @@ public void delayedFlowArrival(Flow f) {
     }
 
     /**
-     * Mostra o grau de origem e destino no grafo conhecido.
-     * Ajuda a diagnosticar se o fluxo está sem caminho por isolamento de nó.
+     * Mostra o grau de origem e destino no grafo conhecido. Ajuda a
+     * diagnosticar se o fluxo está sem caminho por isolamento de nó.
      */
     private void debugNodeDegree(WeightedGraph g, int src, int dst) {
         System.out.println("[ETAPA 10] Executando diagnostico de conectividade no knownGraph.");
@@ -2091,10 +2140,11 @@ public void delayedFlowArrival(Flow f) {
         }
 
         System.out.println("[ETAPA 10] Grau no knownGraph: src=" + src
-            + " degree=" + srcDegree
-            + " | dst=" + dst
-            + " degree=" + dstDegree);
+                + " degree=" + srcDegree
+                + " | dst=" + dst
+                + " degree=" + dstDegree);
     }
+
     private boolean isInterruptedFlow(Flow f) {
         for (Flow interrupted : cp.getInteruptedFlows()) {
             if (interrupted.getID() == f.getID()) {
